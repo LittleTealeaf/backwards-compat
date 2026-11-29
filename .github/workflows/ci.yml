@@ -195,6 +195,31 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $STATUS
 
+  binary-size:
+    name: Binary Size (Linux Release)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache-key: release-linux-size
+      - name: Build Full-Features Example (Release)
+        run: cargo build --release --example full_features --all-features
+      - name: Measure & Compare Binary Size
+        uses: LittleTealeaf/github-actions/binary-size@d8bbf2e20431de84ae89bc62bf6f6c8fe8347ced # v1.0.13
+        with:
+          binary-path: target/release/examples/full_features
+          name: full_features
+          target-label: linux-x86_64
+          cache-prefix: binary-size-linux
+          default-branch: master
+
   ci-gate:
     name: CI Gate
     needs:
@@ -206,6 +231,7 @@ jobs:
       - docs-check
       - bench-check
       - coverage
+      - binary-size
     if: always()
     runs-on: ubuntu-latest
     steps:
