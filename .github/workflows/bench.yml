@@ -60,6 +60,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          rm -rf "${GITHUB_WORKSPACE}/target/criterion"
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_WORKTREE="${RUNNER_TEMP}/base-worktree"
             cleanup() {
@@ -73,11 +74,14 @@ jobs:
             (
               cd "$BASE_WORKTREE"
               CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
-                cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 --save-baseline base
+                cargo clean -p backwards-compat -p backwards-compat-derive
+              CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
+                cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 --save-baseline pr-base
             )
             git worktree remove --force "$BASE_WORKTREE"
 
-            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 --baseline base \
+            cargo clean -p backwards-compat -p backwards-compat-derive
+            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 --baseline pr-base \
               | tee "${RUNNER_TEMP}/bench_output.txt"
           else
             cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 \
@@ -136,7 +140,7 @@ jobs:
                   new_data = json.loads(new_est_path.read_text(encoding="utf-8"))
                   new_mean = float(new_data["mean"]["point_estimate"])
 
-                  base_est_path = bench_dir / "base" / "estimates.json"
+                  base_est_path = bench_dir / "pr-base" / "estimates.json"
                   change_est_path = bench_dir / "change" / "estimates.json"
 
                   if not base_est_path.exists():
