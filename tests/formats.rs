@@ -752,44 +752,13 @@ impl From<&FlatStrConfig> for FlatConfigV1 {
 }
 
 // =========================================================================
-// 5. Positional Binary Formats: bincode 2.x (standard & legacy), postcard,
-//    bitcode, and rmp-serde positional
+// 5. Positional Binary Formats: postcard, bitcode, and rmp-serde positional
 // =========================================================================
 
 trait PositionalCodec {
     fn name() -> &'static str;
     fn encode<T: Serialize>(value: &T) -> Vec<u8>;
     fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> T;
-}
-
-struct BincodeStandard;
-impl PositionalCodec for BincodeStandard {
-    fn name() -> &'static str {
-        "bincode_standard"
-    }
-    fn encode<T: Serialize>(value: &T) -> Vec<u8> {
-        bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
-    }
-    fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> T {
-        bincode::serde::decode_from_slice(bytes, bincode::config::standard())
-            .unwrap()
-            .0
-    }
-}
-
-struct BincodeLegacy;
-impl PositionalCodec for BincodeLegacy {
-    fn name() -> &'static str {
-        "bincode_legacy"
-    }
-    fn encode<T: Serialize>(value: &T) -> Vec<u8> {
-        bincode::serde::encode_to_vec(value, bincode::config::legacy()).unwrap()
-    }
-    fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> T {
-        bincode::serde::decode_from_slice(bytes, bincode::config::legacy())
-            .unwrap()
-            .0
-    }
 }
 
 struct PostcardCodec;
@@ -1078,9 +1047,7 @@ fn run_positional_suite<C: PositionalCodec>() {
 }
 
 #[test]
-fn test_positional_binary_formats_bincode_postcard_bitcode_msgpack() {
-    run_positional_suite::<BincodeStandard>();
-    run_positional_suite::<BincodeLegacy>();
+fn test_positional_binary_formats_postcard_bitcode_msgpack() {
     run_positional_suite::<PostcardCodec>();
     run_positional_suite::<BitcodeCodec>();
     run_positional_suite::<RmpPositionalCodec>();

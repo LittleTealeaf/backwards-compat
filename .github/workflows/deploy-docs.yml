@@ -1,0 +1,48 @@
+name: Deploy Docs
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Git ref or release tag to build and deploy docs from (e.g. v4.1.1)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git ref or release tag to build and deploy docs from (defaults to current branch)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deploy:
+    name: Build & Deploy Rustdoc to GitHub Pages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.docs.outputs.page-url }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Build and Deploy Docs
+        id: docs
+        uses: LittleTealeaf/github-actions/cargo-doc-pages@6260bfe0cca312a78cec11942a58402cb86ecc58 # v1.0.10
+        with:
+          deploy: "true"
