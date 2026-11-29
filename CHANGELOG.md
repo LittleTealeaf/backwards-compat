@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.2.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.1.1...v4.2.0) (2026-11-29)
+
+
+### Features
+
+* merge identical deserialization arms and deprecate separate-row duplicate-type inheritance ([#93](https://github.com/LittleTealeaf/backwards-compat/issues/93)) ([f18fd7f](https://github.com/LittleTealeaf/backwards-compat/commit/f18fd7f28aedcad8a05454207b871a4bb43bb37a))
+
 ## [4.1.1](https://github.com/LittleTealeaf/backwards-compat/compare/v4.1.0...v4.1.1) (2026-11-28)
 
 
