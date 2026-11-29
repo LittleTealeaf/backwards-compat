@@ -35,6 +35,38 @@ jobs:
           config-file: .github/release-config.json
           manifest-file: .github/release-manifest.json
 
+      - name: Enable Auto-Merge on Release PR
+        if: ${{ steps.release.outputs.prs_created == 'true' }}
+        env:
+          PRS_JSON: ${{ steps.release.outputs.prs }}
+          PR_JSON: ${{ steps.release.outputs.pr }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pr_numbers=""
+          if [ -n "${PRS_JSON:-}" ]; then
+            pr_numbers="$(printf '%s' "$PRS_JSON" | jq -r '.[] | .number // empty' || true)"
+          fi
+          if [ -z "$pr_numbers" ] && [ -n "${PR_JSON:-}" ]; then
+            pr_numbers="$(printf '%s' "$PR_JSON" | jq -r '.number // empty' || true)"
+          fi
+          if [ -z "$pr_numbers" ]; then
+            echo "No release PR numbers found in release-please outputs."
+            exit 0
+          fi
+          while IFS= read -r pr_num; do
+            [ -z "$pr_num" ] && continue
+            already_enabled="$(gh pr view "$pr_num" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+            if [ "$already_enabled" = "true" ]; then
+              echo "Auto-merge is already enabled on PR #${pr_num}."
+            else
+              echo "Enabling auto-merge (squash) on PR #${pr_num}."
+              gh pr merge --auto --squash "$pr_num"
+            fi
+          done <<< "$pr_numbers"
+
   deploy-docs:
     name: Build & Deploy Docs
     needs: [release-please]

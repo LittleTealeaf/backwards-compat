@@ -23,6 +23,12 @@ When trading off runtime speed against compiled binary size in `backwards-compat
 2. **Prior & serializable versions**: Deserializing historical/untagged versions, and serializing/deserializing versions marked `#[serialize]` / `#[serializable]` for rolling deploys and versioned APIs.
 3. **Compiled binary code size (`.text`)**: Minimize monomorphization bloat across `(models × versions × formats)` without regressing priorities 1–2 (e.g., erase per-model/per-payload generics from shared scanners and error formatters, use a single concrete error type inside `ContentDeserializer` / `ContentRefDeserializer`, outline cold buffered/error paths with `#[cold] #[inline(never)]`, and avoid unnecessary `#[inline]` or forwarding wrapper types).
 
+### Feature Showcase Example & Binary Size Tracking
+
+- `examples/full_features.rs` is the canonical feature showcase and CI release binary-size canary for `backwards-compat`.
+- Whenever any new feature, macro parameter/attribute, tagging strategy, migration mode, trait/method, or Cargo feature is added to `backwards-compat`, `examples/full_features.rs` **MUST** be updated to exercise it at runtime (routing inputs and outputs through `core::hint::black_box` so release builds do not dead-code-eliminate the generated code).
+- Before finishing changes, verify that `examples/full_features.rs` builds cleanly under both default features (`cargo check --workspace --all-targets`) and all features (`cargo build --release --example full_features --all-features`), and passes `cargo run --example full_features --all-features`.
+
 ## Preferred Tools
 
 - Use `cargo` for project management, building, and dependency management.
@@ -214,6 +220,7 @@ pub fn calculate_total(items: &[Item], tax_rate: f64) -> Result<f64, Calculation
 - [ ] No compiler warnings (`cargo build`)
 - [ ] Clippy passes (`cargo clippy -- -D warnings`)
 - [ ] Code is formatted (`cargo fmt --check`)
+- [ ] If new features were added, `examples/full_features.rs` is updated and passes (`cargo run --example full_features --all-features`)
 - [ ] If the project creates a Python package and Rust code is touched, rebuild the Python package (`source .venv/bin/activate && maturin develop --release --features python`)
 - [ ] If the project creates a WASM package and Rust code is touched, rebuild the WASM package (`wasm-pack build --target web --out-dir web/pkg`)
 - [ ] All public items have doc comments
