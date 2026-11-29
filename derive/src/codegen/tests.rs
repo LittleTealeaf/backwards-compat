@@ -243,7 +243,8 @@ fn test_generate_backwards_compat_adjacent_tagging() {
     assert!(rendered.contains(
         "visit_adjacent_map :: < :: backwards_compat :: __private :: IntTagMode , Self , __A > (__map , \"type\" , \"data\" ,)"
     ));
-    assert!(rendered.contains("read_adjacent_content :: < __M , ModelV1 >"));
+    assert!(rendered.contains("seek_adjacent_content (__map , \"data\") ?"));
+    assert!(rendered.contains(":: serde :: de :: MapAccess :: next_value :: < ModelV1 > (__map) ?"));
     assert!(rendered.contains("fn visit_seq < __A >"));
     assert!(rendered.contains("serialize_adjacently_tagged"));
     assert!(!rendered.contains("struct __SerializeHelper"));
@@ -324,7 +325,9 @@ fn test_generate_backwards_compat_gated_untagged_explicit_type() {
     assert!(rendered.contains("# [cfg (test)] const ACCEPTS_UNTAGGED : bool = true ;"));
     assert!(rendered.contains("# [cfg (not (test))] const ACCEPTS_UNTAGGED : bool = false ;"));
     // Single cfg-gated untagged arm uses ContentRefDeserializer (never moves __content)
-    assert!(rendered.contains("ContentRefDeserializer :: < __E > :: new (& __content)"));
+    assert!(rendered.contains(
+        "ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (& __content)"
+    ));
 
     syn::parse2::<syn::File>(generated).unwrap();
 }
@@ -354,7 +357,7 @@ fn test_generate_backwards_compat_gated_untagged_self_with_shadow() {
     let rendered = generated.to_string();
 
     assert!(rendered.contains(
-        "< TargetModelWire as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < __E > :: new (& __content))"
+        "< TargetModelWire as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (& __content))"
     ));
     assert!(
         rendered
@@ -606,10 +609,10 @@ fn test_generate_backwards_compat_multiple_untagged_entries() {
     let mixed_rendered = mixed_gen.to_string();
     assert!(!mixed_rendered.contains("__UntaggedHelper"));
     assert!(mixed_rendered.contains(
-        "# [cfg (test)] if let :: core :: result :: Result :: Ok (__val) = < LegacyA as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < __E > :: new (& __content))"
+        "# [cfg (test)] if let :: core :: result :: Result :: Ok (__val) = < LegacyA as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (& __content))"
     ));
     assert!(mixed_rendered.contains(
-        "if let :: core :: result :: Result :: Ok (__val) = < LegacyB as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentDeserializer :: < __E > :: new (__content))"
+        "if let :: core :: result :: Result :: Ok (__val) = < LegacyB as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (__content))"
     ));
     assert!(mixed_rendered.contains("const ACCEPTS_UNTAGGED : bool = true ;"));
     syn::parse2::<syn::File>(mixed_gen).unwrap();
@@ -633,7 +636,7 @@ fn test_generate_backwards_compat_multiple_untagged_entries() {
         "# [cfg (not (any (feature = \"a\" , feature = \"b\")))] impl < '__de > :: serde :: Deserialize < '__de > for TargetModel"
     ));
     assert!(gated_rendered.contains(
-        "# [cfg (feature = \"b\")] if let :: core :: result :: Result :: Ok (__val) = < LegacyB as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < __E > :: new (& __content))"
+        "# [cfg (feature = \"b\")] if let :: core :: result :: Result :: Ok (__val) = < LegacyB as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (& __content))"
     ));
     syn::parse2::<syn::File>(gated_gen).unwrap();
 }
@@ -1478,7 +1481,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     );
     assert_eq!(
         int_plain_str
-            .matches("read_adjacent_content :: < __M , ModelV1 >")
+            .matches(":: serde :: de :: MapAccess :: next_value :: < ModelV1 > (__map) ?")
             .count(),
         1
     );
@@ -1533,7 +1536,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     assert_eq!(str_plain_str.matches("\"v1\" | \"1.0\" | \"1.1\" =>").count(), 3);
     assert_eq!(
         str_plain_str
-            .matches("read_adjacent_content :: < __M , ModelV1 >")
+            .matches(":: serde :: de :: MapAccess :: next_value :: < ModelV1 > (__map) ?")
             .count(),
         1
     );

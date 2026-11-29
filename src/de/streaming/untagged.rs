@@ -27,205 +27,199 @@ pub trait UntaggedSingleDispatch<'de>: Sized {
 /// values directly to `H::dispatch_de` without buffering sequences or enums.
 pub struct UntaggedSingleVisitor<H>(pub H);
 
+#[inline(never)]
+fn dispatch_single_content<'de, H, E>(content: Content<'de>) -> Result<H::Value, E>
+where
+    H: UntaggedSingleDispatch<'de>,
+    E: de::Error,
+{
+    H::dispatch_de(ContentDeserializer::<de::value::Error>::new(content)).map_err(de::Error::custom)
+}
+
+/// Non-`H`-generic helper to collect a [`SeqAccess`] into [`Content::Seq`].
+fn collect_seq_content<'de, A>(mut seq: A) -> Result<Content<'de>, A::Error>
+where
+    A: SeqAccess<'de>,
+{
+    let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
+    while let Some(elem) = seq.next_element()? {
+        vec.push(elem);
+    }
+    Ok(Content::Seq(vec.into_boxed_slice()))
+}
+
 impl<'de, H> Visitor<'de> for UntaggedSingleVisitor<H>
 where
     H: UntaggedSingleDispatch<'de>,
 {
     type Value = H::Value;
 
-    #[inline]
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.expecting(formatter)
     }
 
-    #[inline]
     fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::Bool(v)))
+        dispatch_single_content::<H, E>(Content::Bool(v))
     }
 
-    #[inline]
     fn visit_i8<E>(self, v: i8) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::I8(v)))
+        dispatch_single_content::<H, E>(Content::I8(v))
     }
 
-    #[inline]
     fn visit_i16<E>(self, v: i16) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::I16(v)))
+        dispatch_single_content::<H, E>(Content::I16(v))
     }
 
-    #[inline]
     fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::I32(v)))
+        dispatch_single_content::<H, E>(Content::I32(v))
     }
 
-    #[inline]
     fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::I64(v)))
+        dispatch_single_content::<H, E>(Content::I64(v))
     }
 
-    #[inline]
     fn visit_i128<E>(self, v: i128) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::I128(Box::new(v))))
+        dispatch_single_content::<H, E>(Content::I128(Box::new(v)))
     }
 
-    #[inline]
     fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::U8(v)))
+        dispatch_single_content::<H, E>(Content::U8(v))
     }
 
-    #[inline]
     fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::U16(v)))
+        dispatch_single_content::<H, E>(Content::U16(v))
     }
 
-    #[inline]
     fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::U32(v)))
+        dispatch_single_content::<H, E>(Content::U32(v))
     }
 
-    #[inline]
     fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::U64(v)))
+        dispatch_single_content::<H, E>(Content::U64(v))
     }
 
-    #[inline]
     fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::U128(Box::new(v))))
+        dispatch_single_content::<H, E>(Content::U128(Box::new(v)))
     }
 
-    #[inline]
     fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::F32(v)))
+        dispatch_single_content::<H, E>(Content::F32(v))
     }
 
-    #[inline]
     fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::F64(v)))
+        dispatch_single_content::<H, E>(Content::F64(v))
     }
 
-    #[inline]
     fn visit_char<E>(self, v: char) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::Char(v)))
+        dispatch_single_content::<H, E>(Content::Char(v))
     }
 
-    #[inline]
     fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::String(Box::from(v))))
+        dispatch_single_content::<H, E>(Content::String(Box::from(v)))
     }
 
-    #[inline]
     fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::Str(v)))
+        dispatch_single_content::<H, E>(Content::Str(v))
     }
 
-    #[inline]
     fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::String(v.into_boxed_str())))
+        dispatch_single_content::<H, E>(Content::String(v.into_boxed_str()))
     }
 
-    #[inline]
     fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::ByteBuf(Box::from(v))))
+        dispatch_single_content::<H, E>(Content::ByteBuf(Box::from(v)))
     }
 
-    #[inline]
     fn visit_borrowed_bytes<E>(self, v: &'de [u8]) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::Bytes(v)))
+        dispatch_single_content::<H, E>(Content::Bytes(v))
     }
 
-    #[inline]
     fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::ByteBuf(
-            v.into_boxed_slice(),
-        )))
+        dispatch_single_content::<H, E>(Content::ByteBuf(v.into_boxed_slice()))
     }
 
-    #[inline]
     fn visit_unit<E>(self) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::Unit))
+        dispatch_single_content::<H, E>(Content::Unit)
     }
 
-    #[inline]
     fn visit_none<E>(self) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        H::dispatch_de(ContentDeserializer::<E>::new(Content::None))
+        dispatch_single_content::<H, E>(Content::None)
     }
 
-    #[inline]
     fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
     {
         let inner = Content::deserialize(deserializer)?;
-        H::dispatch_de(ContentDeserializer::new(Content::Some(Box::new(inner))))
+        dispatch_single_content::<H, D::Error>(Content::Some(Box::new(inner)))
     }
 
-    #[inline]
     fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
@@ -233,7 +227,6 @@ where
         deserializer.deserialize_any(self)
     }
 
-    #[inline]
     fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
     where
         A: SeqAccess<'de>,
@@ -243,7 +236,6 @@ where
         ))
     }
 
-    #[inline]
     fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,
@@ -251,7 +243,6 @@ where
         self.0.visit_map(map)
     }
 
-    #[inline]
     fn visit_enum<A>(self, data: A) -> Result<Self::Value, A::Error>
     where
         A: EnumAccess<'de>,
@@ -288,12 +279,10 @@ where
 {
     type Value = H::Value;
 
-    #[inline]
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.expecting(formatter)
     }
 
-    #[inline]
     fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -301,7 +290,6 @@ where
         H::dispatch_content(Content::Bool(v))
     }
 
-    #[inline]
     fn visit_i8<E>(self, v: i8) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -309,7 +297,6 @@ where
         H::dispatch_content(Content::I8(v))
     }
 
-    #[inline]
     fn visit_i16<E>(self, v: i16) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -317,7 +304,6 @@ where
         H::dispatch_content(Content::I16(v))
     }
 
-    #[inline]
     fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -325,7 +311,6 @@ where
         H::dispatch_content(Content::I32(v))
     }
 
-    #[inline]
     fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -333,7 +318,6 @@ where
         H::dispatch_content(Content::I64(v))
     }
 
-    #[inline]
     fn visit_i128<E>(self, v: i128) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -341,7 +325,6 @@ where
         H::dispatch_content(Content::I128(Box::new(v)))
     }
 
-    #[inline]
     fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -349,7 +332,6 @@ where
         H::dispatch_content(Content::U8(v))
     }
 
-    #[inline]
     fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -357,7 +339,6 @@ where
         H::dispatch_content(Content::U16(v))
     }
 
-    #[inline]
     fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -365,7 +346,6 @@ where
         H::dispatch_content(Content::U32(v))
     }
 
-    #[inline]
     fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -373,7 +353,6 @@ where
         H::dispatch_content(Content::U64(v))
     }
 
-    #[inline]
     fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -381,7 +360,6 @@ where
         H::dispatch_content(Content::U128(Box::new(v)))
     }
 
-    #[inline]
     fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -389,7 +367,6 @@ where
         H::dispatch_content(Content::F32(v))
     }
 
-    #[inline]
     fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -397,7 +374,6 @@ where
         H::dispatch_content(Content::F64(v))
     }
 
-    #[inline]
     fn visit_char<E>(self, v: char) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -405,7 +381,6 @@ where
         H::dispatch_content(Content::Char(v))
     }
 
-    #[inline]
     fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -413,7 +388,6 @@ where
         H::dispatch_content(Content::String(Box::from(v)))
     }
 
-    #[inline]
     fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -421,7 +395,6 @@ where
         H::dispatch_content(Content::Str(v))
     }
 
-    #[inline]
     fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -429,7 +402,6 @@ where
         H::dispatch_content(Content::String(v.into_boxed_str()))
     }
 
-    #[inline]
     fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -437,7 +409,6 @@ where
         H::dispatch_content(Content::ByteBuf(Box::from(v)))
     }
 
-    #[inline]
     fn visit_borrowed_bytes<E>(self, v: &'de [u8]) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -445,7 +416,6 @@ where
         H::dispatch_content(Content::Bytes(v))
     }
 
-    #[inline]
     fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -453,7 +423,6 @@ where
         H::dispatch_content(Content::ByteBuf(v.into_boxed_slice()))
     }
 
-    #[inline]
     fn visit_unit<E>(self) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -461,7 +430,6 @@ where
         H::dispatch_content(Content::Unit)
     }
 
-    #[inline]
     fn visit_none<E>(self) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -469,7 +437,6 @@ where
         H::dispatch_content(Content::None)
     }
 
-    #[inline]
     fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
@@ -478,7 +445,6 @@ where
         H::dispatch_content(Content::Some(Box::new(inner)))
     }
 
-    #[inline]
     fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
@@ -486,19 +452,14 @@ where
         deserializer.deserialize_any(self)
     }
 
-    #[inline]
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
     where
         A: SeqAccess<'de>,
     {
-        let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
-        while let Some(elem) = seq.next_element()? {
-            vec.push(elem);
-        }
-        H::dispatch_content(Content::Seq(vec.into_boxed_slice()))
+        let content = collect_seq_content(seq)?;
+        H::dispatch_content(content)
     }
 
-    #[inline]
     fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,

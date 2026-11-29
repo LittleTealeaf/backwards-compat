@@ -7,7 +7,7 @@ mod untagged;
 #[cfg(test)]
 mod tests;
 
-pub use adjacent::{OptionForwardingDeserializer, drain_map, read_adjacent_content};
+pub use adjacent::{OptionForwardingDeserializer, drain_map, read_adjacent_content, seek_adjacent_content};
 pub use keys::{AdjacentKey, AdjacentKeyResult, InternalKey, InternalKeyResult};
 pub use map_de::{ChainedMapAccess, RemainingMapDeserializer};
 pub use map_visit::{

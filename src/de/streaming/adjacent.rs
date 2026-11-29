@@ -3,10 +3,26 @@ use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor}
 
 /// Consumes all remaining `(key, value)` entries in `map` via [`IgnoredAny`] so
 /// streaming parsers (such as `serde_json`) reach the closing delimiter cleanly.
-#[inline]
 pub fn drain_map<'de, M: MapAccess<'de>>(map: &mut M) -> Result<(), M::Error> {
     while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
     Ok(())
+}
+
+/// Advances `map` until `content_field` is found, skipping any intervening keys.
+///
+/// Non-generic over the payload type `T` so the key-scanning loop and `IgnoredAny`
+/// skip path are monomorphized once per `MapAccess` rather than once per `(M, T)`.
+pub fn seek_adjacent_content<'de, M: MapAccess<'de>>(
+    map: &mut M,
+    content_field: &'static str,
+) -> Result<(), M::Error> {
+    while let Some(is_content) = map.next_key_seed(ContentKey(content_field))? {
+        if is_content {
+            return Ok(());
+        }
+        let _ = map.next_value::<IgnoredAny>()?;
+    }
+    Err(de::Error::missing_field(content_field))
 }
 
 /// Scans the remaining entries of `map` for `content_field`, deserializes its
@@ -16,15 +32,10 @@ where
     M: MapAccess<'de>,
     T: Deserialize<'de>,
 {
-    while let Some(is_content) = map.next_key_seed(ContentKey(content_field))? {
-        if is_content {
-            let val = map.next_value::<T>()?;
-            drain_map(map)?;
-            return Ok(val);
-        }
-        let _ = map.next_value::<IgnoredAny>()?;
-    }
-    Err(de::Error::missing_field(content_field))
+    seek_adjacent_content(map, content_field)?;
+    let val = map.next_value::<T>()?;
+    drain_map(map)?;
+    Ok(val)
 }
 
 /// Zero-allocation wrapper that forwards `deserialize_option` to `visit_some`

@@ -117,7 +117,63 @@ impl<'de> Deserialize<'de> for StrTagOrContent<'de> {
     }
 }
 
-/// Formats a cold-path error for an unrecognized integer version tag.
+#[cold]
+#[inline(never)]
+fn format_unknown_int_version_joined(
+    found: u64,
+    current_int: u64,
+    supported_list: &str,
+    has_disabled_versions: bool,
+) -> String {
+    if found > current_int {
+        return format!(
+            "version {found} is newer than supported version {current_int} (supported versions: {supported_list})"
+        );
+    }
+
+    let gated_hint = if has_disabled_versions {
+        "; some versions may be disabled by feature flags"
+    } else {
+        ""
+    };
+    format!("unknown version {found} (supported versions: {supported_list}{gated_hint})")
+}
+
+#[cold]
+#[inline(never)]
+fn format_unknown_int_version_slice(
+    found: u64,
+    current_int: u64,
+    supported: &[&str],
+    has_disabled_versions: bool,
+) -> String {
+    let list = supported.join(", ");
+    format_unknown_int_version_joined(found, current_int, &list, has_disabled_versions)
+}
+
+#[cold]
+#[inline(never)]
+fn format_unknown_str_version_joined(
+    found: &str,
+    supported_list: &str,
+    has_disabled_versions: bool,
+) -> String {
+    let gated_hint = if has_disabled_versions {
+        "; some versions may be disabled by feature flags"
+    } else {
+        ""
+    };
+    format!("unknown version \"{found}\" (supported versions: {supported_list}{gated_hint})")
+}
+
+#[cold]
+#[inline(never)]
+fn format_unknown_str_version_slice(found: &str, supported: &[&str], has_disabled_versions: bool) -> String {
+    let list = supported.join(", ");
+    format_unknown_str_version_joined(found, &list, has_disabled_versions)
+}
+
+/// Formats a cold-path error for an unrecognized integer version tag using a dynamic slice of version labels.
 #[cold]
 #[must_use]
 pub fn unknown_int_version_error<E: de::Error>(
@@ -126,24 +182,32 @@ pub fn unknown_int_version_error<E: de::Error>(
     supported: &[&str],
     has_disabled_versions: bool,
 ) -> E {
-    let list = supported.join(", ");
-    if found > current_int {
-        return de::Error::custom(format!(
-            "version {found} is newer than supported version {current_int} (supported versions: {list})"
-        ));
-    }
-
-    let gated_hint = if has_disabled_versions {
-        "; some versions may be disabled by feature flags"
-    } else {
-        ""
-    };
-    de::Error::custom(format!(
-        "unknown version {found} (supported versions: {list}{gated_hint})"
+    de::Error::custom(format_unknown_int_version_slice(
+        found,
+        current_int,
+        supported,
+        has_disabled_versions,
     ))
 }
 
-/// Formats a cold-path error for an unrecognized string version tag.
+/// Formats a cold-path error for an unrecognized integer version tag using a pre-joined version list.
+#[cold]
+#[must_use]
+pub fn unknown_int_version_error_joined<E: de::Error>(
+    found: u64,
+    current_int: u64,
+    supported_list: &str,
+    has_disabled_versions: bool,
+) -> E {
+    de::Error::custom(format_unknown_int_version_joined(
+        found,
+        current_int,
+        supported_list,
+        has_disabled_versions,
+    ))
+}
+
+/// Formats a cold-path error for an unrecognized string version tag using a dynamic slice of version labels.
 #[cold]
 #[must_use]
 pub fn unknown_str_version_error<E: de::Error>(
@@ -151,14 +215,25 @@ pub fn unknown_str_version_error<E: de::Error>(
     supported: &[&str],
     has_disabled_versions: bool,
 ) -> E {
-    let list = supported.join(", ");
-    let gated_hint = if has_disabled_versions {
-        "; some versions may be disabled by feature flags"
-    } else {
-        ""
-    };
-    de::Error::custom(format!(
-        "unknown version \"{found}\" (supported versions: {list}{gated_hint})"
+    de::Error::custom(format_unknown_str_version_slice(
+        found,
+        supported,
+        has_disabled_versions,
+    ))
+}
+
+/// Formats a cold-path error for an unrecognized string version tag using a pre-joined version list.
+#[cold]
+#[must_use]
+pub fn unknown_str_version_error_joined<E: de::Error>(
+    found: &str,
+    supported_list: &str,
+    has_disabled_versions: bool,
+) -> E {
+    de::Error::custom(format_unknown_str_version_joined(
+        found,
+        supported_list,
+        has_disabled_versions,
     ))
 }
 

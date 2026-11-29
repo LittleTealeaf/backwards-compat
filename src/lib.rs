@@ -174,6 +174,7 @@ impl<'de, T: BackwardsCompatDeserialize<'de>> serde::Deserialize<'de> for Migrat
 #[doc(hidden)]
 pub mod __private {
     pub use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
+    pub use serde::de::value::Error as ContentError;
 
     pub use crate::de::{
         AdjacentKey, AdjacentKeyResult, AdjacentMapDispatch, ChainedMapAccess, Content, ContentDeserializer,
@@ -181,7 +182,8 @@ pub mod __private {
         InternalKeyResult, InternalMapDispatch, OptionForwardingDeserializer, RemainingMapDeserializer,
         StrTag, StrTagMode, StrTagOrContent, TagMode, UntaggedMultiDispatch, UntaggedMultiVisitor,
         UntaggedSingleDispatch, UntaggedSingleVisitor, cautious_size_hint, drain_map, read_adjacent_content,
-        unknown_int_version_error, unknown_str_version_error, visit_adjacent_map,
+        seek_adjacent_content, unknown_int_version_error, unknown_int_version_error_joined,
+        unknown_str_version_error, unknown_str_version_error_joined, visit_adjacent_map,
         visit_adjacent_map_untagged, visit_internal_map, visit_internal_map_untagged,
     };
     #[cfg(feature = "schemars")]

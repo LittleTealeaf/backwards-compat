@@ -89,13 +89,27 @@ pub trait AdjacentMapDispatch<'de, TM: TagMode<'de>>: InternalMapDispatch<'de, T
         A: MapAccess<'de>;
 }
 
-/// Scans an internally-tagged map (without untagged fallback), buffering only
-/// prefix entries seen before `tag_field` and streaming the rest.
-#[inline]
-pub fn visit_internal_map<'de, TM, H, A>(mut map: A, tag_field: &'static str) -> Result<H::Value, A::Error>
+type MapEntry<'de> = (Content<'de>, Content<'de>);
+
+enum InternalScanResult<'de, Tag> {
+    Tagged(Tag, Vec<MapEntry<'de>>),
+    Untagged(alloc::boxed::Box<[MapEntry<'de>]>),
+}
+
+enum AdjacentScanResult<'de, Tag> {
+    TaggedStreaming(Tag),
+    TaggedBuffered(Tag, Content<'de>),
+    Untagged(alloc::boxed::Box<[MapEntry<'de>]>),
+}
+
+/// Non-`H`-generic scanner for internally-tagged maps (without untagged fallback).
+/// Monomorphized once per `(TM, A)` instead of once per `(TM, H, A)`.
+fn scan_internal_map<'de, TM, A>(
+    map: &mut A,
+    tag_field: &'static str,
+) -> Result<(TM::OwnedTag, Vec<MapEntry<'de>>), A::Error>
 where
     TM: TagMode<'de>,
-    H: InternalMapDispatch<'de, TM>,
     A: MapAccess<'de>,
 {
     let mut prefix: Vec<(Content<'de>, Content<'de>)> = Vec::new();
@@ -103,10 +117,7 @@ where
         match key {
             InternalKeyResult::Tag => {
                 let tag = map.next_value::<TM::OwnedTag>()?;
-                return H::dispatch_tagged(
-                    TM::as_arg(&tag),
-                    RemainingMapDeserializer::new_chained(prefix, map),
-                );
+                return Ok((tag, prefix));
             }
             InternalKeyResult::Other(k) => {
                 let v = map.next_value::<Content<'de>>()?;
@@ -117,30 +128,20 @@ where
     Err(de::Error::missing_field(tag_field))
 }
 
-/// Scans an internally-tagged map with untagged fallback, invoking `fallback`
-/// with the buffered [`Content::Map`] if no valid version tag is encountered.
-#[inline]
-pub fn visit_internal_map_untagged<'de, TM, H, A, F>(
-    mut map: A,
+/// Non-`H`-generic scanner for internally-tagged maps with untagged fallback.
+fn scan_internal_map_untagged<'de, TM, A>(
+    map: &mut A,
     tag_field: &'static str,
-    fallback: F,
-) -> Result<H::Value, A::Error>
+) -> Result<InternalScanResult<'de, TM::OwnedTag>, A::Error>
 where
     TM: TagMode<'de>,
-    H: InternalMapDispatch<'de, TM>,
     A: MapAccess<'de>,
-    F: FnOnce(Content<'de>) -> Result<H::Value, A::Error>,
 {
     let mut prefix: Vec<(Content<'de>, Content<'de>)> = Vec::new();
     while let Some(key) = map.next_key_seed(InternalKey::new(tag_field))? {
         match key {
             InternalKeyResult::Tag => match TM::into_tag_or_other(map.next_value::<TM::TagOrContent>()?) {
-                Ok(tag) => {
-                    return H::dispatch_tagged(
-                        TM::as_arg(&tag),
-                        RemainingMapDeserializer::new_chained(prefix, map),
-                    );
-                }
+                Ok(tag) => return Ok(InternalScanResult::Tagged(tag, prefix)),
                 Err(other) => {
                     prefix.push((Content::Str(tag_field), other));
                 }
@@ -151,20 +152,17 @@ where
             }
         }
     }
-    fallback(Content::Map(prefix.into_boxed_slice()))
+    Ok(InternalScanResult::Untagged(prefix.into_boxed_slice()))
 }
 
-/// Scans an adjacently-tagged map (without untagged fallback), streaming
-/// content directly when `tag_field` precedes `content_field`.
-#[inline]
-pub fn visit_adjacent_map<'de, TM, H, A>(
-    mut map: A,
+/// Non-`H`-generic scanner for adjacently-tagged maps (without untagged fallback).
+fn scan_adjacent_map<'de, TM, A>(
+    map: &mut A,
     tag_field: &'static str,
     content_field: &'static str,
-) -> Result<H::Value, A::Error>
+) -> Result<(TM::OwnedTag, Option<Content<'de>>), A::Error>
 where
     TM: TagMode<'de>,
-    H: AdjacentMapDispatch<'de, TM>,
     A: MapAccess<'de>,
 {
     let mut buffered_content: Option<Content<'de>> = None;
@@ -172,12 +170,7 @@ where
         match key {
             AdjacentKeyResult::Tag => {
                 let tag = map.next_value::<TM::OwnedTag>()?;
-                if let Some(content) = buffered_content {
-                    let res = H::dispatch_tagged(TM::as_arg(&tag), ContentDeserializer::new(content))?;
-                    drain_map(&mut map)?;
-                    return Ok(res);
-                }
-                return H::dispatch_adjacent_streaming(TM::as_arg(&tag), &mut map);
+                return Ok((tag, buffered_content));
             }
             AdjacentKeyResult::Content => {
                 if buffered_content.is_some() {
@@ -193,20 +186,15 @@ where
     Err(de::Error::missing_field(tag_field))
 }
 
-/// Scans an adjacently-tagged map with untagged fallback, invoking `fallback`
-/// with the buffered [`Content::Map`] if no valid version tag is encountered.
-#[inline]
-pub fn visit_adjacent_map_untagged<'de, TM, H, A, F>(
-    mut map: A,
+/// Non-`H`-generic scanner for adjacently-tagged maps with untagged fallback.
+fn scan_adjacent_map_untagged<'de, TM, A>(
+    map: &mut A,
     tag_field: &'static str,
     content_field: &'static str,
-    fallback: F,
-) -> Result<H::Value, A::Error>
+) -> Result<AdjacentScanResult<'de, TM::OwnedTag>, A::Error>
 where
     TM: TagMode<'de>,
-    H: AdjacentMapDispatch<'de, TM>,
     A: MapAccess<'de>,
-    F: FnOnce(Content<'de>) -> Result<H::Value, A::Error>,
 {
     let mut prefix: Vec<(Content<'de>, Content<'de>)> = Vec::new();
     let mut buffered_content_idx: Option<usize> = None;
@@ -217,11 +205,9 @@ where
                 Ok(tag) => {
                     if let Some(idx) = buffered_content_idx {
                         let (_, content) = prefix.swap_remove(idx);
-                        let res = H::dispatch_tagged(TM::as_arg(&tag), ContentDeserializer::new(content))?;
-                        drain_map(&mut map)?;
-                        return Ok(res);
+                        return Ok(AdjacentScanResult::TaggedBuffered(tag, content));
                     }
-                    return H::dispatch_adjacent_streaming(TM::as_arg(&tag), &mut map);
+                    return Ok(AdjacentScanResult::TaggedStreaming(tag));
                 }
                 Err(other) => {
                     prefix.push((Content::Str(tag_field), other));
@@ -244,7 +230,105 @@ where
         }
     }
 
-    fallback(Content::Map(prefix.into_boxed_slice()))
+    Ok(AdjacentScanResult::Untagged(prefix.into_boxed_slice()))
+}
+
+#[cold]
+#[inline(never)]
+fn dispatch_buffered_tagged<'de, TM, H, E>(tag: TM::TagArg<'_>, content: Content<'de>) -> Result<H::Value, E>
+where
+    TM: TagMode<'de>,
+    H: InternalMapDispatch<'de, TM>,
+    E: de::Error,
+{
+    H::dispatch_tagged(tag, ContentDeserializer::<de::value::Error>::new(content)).map_err(de::Error::custom)
+}
+
+/// Scans an internally-tagged map (without untagged fallback), buffering only
+/// prefix entries seen before `tag_field` and streaming the rest.
+pub fn visit_internal_map<'de, TM, H, A>(mut map: A, tag_field: &'static str) -> Result<H::Value, A::Error>
+where
+    TM: TagMode<'de>,
+    H: InternalMapDispatch<'de, TM>,
+    A: MapAccess<'de>,
+{
+    let (tag, prefix) = scan_internal_map::<TM, A>(&mut map, tag_field)?;
+    H::dispatch_tagged(
+        TM::as_arg(&tag),
+        RemainingMapDeserializer::new_chained(prefix, map),
+    )
+}
+
+/// Scans an internally-tagged map with untagged fallback, invoking `fallback`
+/// with the buffered [`Content::Map`] if no valid version tag is encountered.
+pub fn visit_internal_map_untagged<'de, TM, H, A, F>(
+    mut map: A,
+    tag_field: &'static str,
+    fallback: F,
+) -> Result<H::Value, A::Error>
+where
+    TM: TagMode<'de>,
+    H: InternalMapDispatch<'de, TM>,
+    A: MapAccess<'de>,
+    F: FnOnce(Content<'de>) -> Result<H::Value, A::Error>,
+{
+    match scan_internal_map_untagged::<TM, A>(&mut map, tag_field)? {
+        InternalScanResult::Tagged(tag, prefix) => H::dispatch_tagged(
+            TM::as_arg(&tag),
+            RemainingMapDeserializer::new_chained(prefix, map),
+        ),
+        InternalScanResult::Untagged(entries) => fallback(Content::Map(entries)),
+    }
+}
+
+/// Scans an adjacently-tagged map (without untagged fallback), streaming
+/// content directly when `tag_field` precedes `content_field`.
+pub fn visit_adjacent_map<'de, TM, H, A>(
+    mut map: A,
+    tag_field: &'static str,
+    content_field: &'static str,
+) -> Result<H::Value, A::Error>
+where
+    TM: TagMode<'de>,
+    H: AdjacentMapDispatch<'de, TM>,
+    A: MapAccess<'de>,
+{
+    let (tag, buffered_content) = scan_adjacent_map::<TM, A>(&mut map, tag_field, content_field)?;
+    let res = match buffered_content {
+        Some(content) => dispatch_buffered_tagged::<TM, H, A::Error>(TM::as_arg(&tag), content)?,
+        None => H::dispatch_adjacent_streaming(TM::as_arg(&tag), &mut map)?,
+    };
+    drain_map(&mut map)?;
+    Ok(res)
+}
+
+/// Scans an adjacently-tagged map with untagged fallback, invoking `fallback`
+/// with the buffered [`Content::Map`] if no valid version tag is encountered.
+pub fn visit_adjacent_map_untagged<'de, TM, H, A, F>(
+    mut map: A,
+    tag_field: &'static str,
+    content_field: &'static str,
+    fallback: F,
+) -> Result<H::Value, A::Error>
+where
+    TM: TagMode<'de>,
+    H: AdjacentMapDispatch<'de, TM>,
+    A: MapAccess<'de>,
+    F: FnOnce(Content<'de>) -> Result<H::Value, A::Error>,
+{
+    match scan_adjacent_map_untagged::<TM, A>(&mut map, tag_field, content_field)? {
+        AdjacentScanResult::TaggedBuffered(tag, content) => {
+            let res = dispatch_buffered_tagged::<TM, H, A::Error>(TM::as_arg(&tag), content)?;
+            drain_map(&mut map)?;
+            Ok(res)
+        }
+        AdjacentScanResult::TaggedStreaming(tag) => {
+            let res = H::dispatch_adjacent_streaming(TM::as_arg(&tag), &mut map)?;
+            drain_map(&mut map)?;
+            Ok(res)
+        }
+        AdjacentScanResult::Untagged(entries) => fallback(Content::Map(entries)),
+    }
 }
 
 // ---------------------------------------------------------------------------

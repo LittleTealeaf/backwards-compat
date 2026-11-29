@@ -2,13 +2,17 @@ use core::fmt::Display;
 
 use serde::ser::{self, Impossible, Serialize, SerializeMap, SerializeStruct, Serializer};
 
+#[cold]
+#[inline(never)]
+fn format_unsupported_serialize_version(version: &dyn Display) -> alloc::string::String {
+    alloc::format!("version {version} is not supported for serialization")
+}
+
 /// Formats a cold-path error for an unsupported runtime serialization version.
 #[cold]
 #[must_use]
 pub fn unsupported_serialize_version_error<E: ser::Error, V: Display>(version: V) -> E {
-    ser::Error::custom(alloc::format!(
-        "version {version} is not supported for serialization"
-    ))
+    ser::Error::custom(format_unsupported_serialize_version(&version))
 }
 
 /// Serializes a unit struct with only a version tag field.
@@ -83,65 +87,9 @@ struct FlatStructSerializer<'a, S, T: ?Sized> {
 }
 
 #[cold]
+#[inline(never)]
 fn cannot_flatten<E: ser::Error>() -> E {
     ser::Error::custom("can only flatten structs and maps")
-}
-
-struct FlatSerializeStruct<SS>(SS);
-
-impl<SS: SerializeStruct> SerializeStruct for FlatSerializeStruct<SS> {
-    type Ok = SS::Ok;
-    type Error = SS::Error;
-
-    #[inline]
-    fn serialize_field<T: Serialize + ?Sized>(
-        &mut self,
-        key: &'static str,
-        value: &T,
-    ) -> Result<(), Self::Error> {
-        self.0.serialize_field(key, value)
-    }
-
-    #[inline]
-    fn skip_field(&mut self, key: &'static str) -> Result<(), Self::Error> {
-        self.0.skip_field(key)
-    }
-
-    #[inline]
-    fn end(self) -> Result<Self::Ok, Self::Error> {
-        self.0.end()
-    }
-}
-
-struct FlatSerializeMap<SM>(SM);
-
-impl<SM: SerializeMap> SerializeMap for FlatSerializeMap<SM> {
-    type Ok = SM::Ok;
-    type Error = SM::Error;
-
-    #[inline]
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Self::Error> {
-        self.0.serialize_key(key)
-    }
-
-    #[inline]
-    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.0.serialize_value(value)
-    }
-
-    #[inline]
-    fn serialize_entry<K: Serialize + ?Sized, V: Serialize + ?Sized>(
-        &mut self,
-        key: &K,
-        value: &V,
-    ) -> Result<(), Self::Error> {
-        self.0.serialize_entry(key, value)
-    }
-
-    #[inline]
-    fn end(self) -> Result<Self::Ok, Self::Error> {
-        self.0.end()
-    }
 }
 
 impl<S, T> Serializer for FlatStructSerializer<'_, S, T>
@@ -156,8 +104,8 @@ where
     type SerializeTuple = Impossible<S::Ok, S::Error>;
     type SerializeTupleStruct = Impossible<S::Ok, S::Error>;
     type SerializeTupleVariant = Impossible<S::Ok, S::Error>;
-    type SerializeMap = FlatSerializeMap<S::SerializeMap>;
-    type SerializeStruct = FlatSerializeStruct<S::SerializeStruct>;
+    type SerializeMap = S::SerializeMap;
+    type SerializeStruct = S::SerializeStruct;
     type SerializeStructVariant = Impossible<S::Ok, S::Error>;
 
     fn serialize_bool(self, _v: bool) -> Result<Self::Ok, Self::Error> {
@@ -290,13 +238,13 @@ where
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
         let mut map = self.serializer.serialize_map(len.map(|n| n + 1))?;
         map.serialize_entry(self.tag_field, self.tag)?;
-        Ok(FlatSerializeMap(map))
+        Ok(map)
     }
 
     fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Self::SerializeStruct, Self::Error> {
         let mut state = self.serializer.serialize_struct(self.struct_name, len + 1)?;
         state.serialize_field(self.tag_field, self.tag)?;
-        Ok(FlatSerializeStruct(state))
+        Ok(state)
     }
 
     fn serialize_struct_variant(
