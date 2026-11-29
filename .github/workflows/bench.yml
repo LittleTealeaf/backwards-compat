@@ -1,11 +1,21 @@
 name: Benchmarks
 
 on:
-  pull_request:
-    branches: [ "main", "master" ]
   push:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
+    paths:
+      - "src/**"
+      - "derive/**"
+      - "benches/**"
+      - "Cargo.toml"
+      - "derive/Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/bench.yml"
   workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -22,11 +32,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      - name: Verify benchmarks on PR
-        if: github.event_name == 'pull_request'
-        run: cargo bench --bench serde_bench -- --test
-      - name: Run benchmarks
-        if: github.event_name != 'pull_request'
+        with:
+          toolchain: stable
+          cache-key: bench
+      - name: Run Benchmarks
+        shell: bash
         run: |
           set -o pipefail
           cargo bench --bench serde_bench -- --warm-up-time 1 --measurement-time 2 | tee bench_output.txt
@@ -37,8 +47,7 @@ jobs:
             cat bench_output.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload Criterion results
-        if: github.event_name != 'pull_request'
+      - name: Upload Criterion Results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: criterion-report
