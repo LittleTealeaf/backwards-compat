@@ -202,27 +202,29 @@ pub(super) fn generate_arm_conversion_stmts(
     wire_mode: SelfWireMode<'_>,
     migration_pool: &mut MigrationHelperPool,
 ) -> TokenStream {
-    if ty == target_ty {
-        return match wire_mode {
-            SelfWireMode::Shadow(_) => quote! {
-                let __val: #target_ty = ::core::convert::Into::into(__val);
-            },
-            SelfWireMode::Direct | SelfWireMode::Disallowed => TokenStream::new(),
-        };
-    }
-    let Some(p) = path else {
-        return TokenStream::new();
-    };
-    let Some((fn_ident, is_fallible)) = migration_pool.register_path(&p.steps, p.cfg.as_ref()) else {
-        return TokenStream::new();
-    };
-    if is_fallible {
+    let mut stmts = if ty == target_ty && matches!(wire_mode, SelfWireMode::Shadow(_)) {
         quote! {
-            let __val: #target_ty = #fn_ident(__val).map_err(::serde::de::Error::custom)?;
+            let __val: #target_ty = ::core::convert::Into::into(__val);
         }
     } else {
-        quote! {
+        TokenStream::new()
+    };
+
+    let Some(p) = path else {
+        return stmts;
+    };
+    let Some((fn_ident, is_fallible)) = migration_pool.register_path(&p.steps, p.cfg.as_ref()) else {
+        return stmts;
+    };
+
+    if is_fallible {
+        stmts.extend(quote! {
+            let __val: #target_ty = #fn_ident(__val).map_err(::serde::de::Error::custom)?;
+        });
+    } else {
+        stmts.extend(quote! {
             let __val: #target_ty = #fn_ident(__val);
-        }
+        });
     }
+    stmts
 }

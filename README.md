@@ -387,7 +387,9 @@ impl From<EventV1> for Event {
 
 ### Custom Converters (`#[migrate(with = ...)]`) & DAG Transitions (`=> tag` / `=> Type` / `=> Self`)
 
-Use `=> <target_version>`, `=> <TargetType>`, or `=> Self` to jump directly across versions, and `#[migrate(with = fn_path)]` (or `#[migrate(try_with = fn_path)]`) to supply a custom conversion function instead of `From` / `TryFrom`. A type target resolves to the matching declared version's type (or the domain struct itself). Duplicate entries sharing a type (such as an unversioned `_` entry alongside a versioned entry) automatically inherit that type's explicit `=>` transition regardless of declaration order:
+Use `=> <target_version>`, `=> <TargetType>`, or `=> Self` to jump directly across versions, and `#[migrate(with = fn_path)]` (or `#[migrate(try_with = fn_path)]`) to supply a custom conversion function instead of `From` / `TryFrom`. A type target resolves to the matching declared version's type (or the domain struct itself). When multiple versions (including an unversioned `_` entry) share the same wire type and migration path, combine them on one row with `|` so they share a single transition and merged deserialization arm. Implicit duplicate-type transition inheritance across separate rows is deprecated in 4.x and will be removed in 5.0 (prefer `|`-combined rows or explicit `=>` transitions).
+
+Explicit `=>` transitions also support back-and-forth type reuse across non-adjacent versions (for example, `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`, or `1: Self => 2, 2: TypeB => 3, 3: Self`). In 4.x, if a later reused-type row is not `#[current]`, give it an explicit `=>` transition as well.
 
 ```rust
 use backwards_compat::backwards_compat;
@@ -427,8 +429,7 @@ impl From<AppConfigV3> for AppConfig {
 #[backwards_compat(
     tag = "version",
     versions(
-        _: AppConfigV1,                        // inherits `=> AppConfigV3` and `#[migrate(with = upgrade_v1)]` from `1`
-        #[migrate(with = upgrade_v1)] 1: AppConfigV1 => AppConfigV3,
+        #[migrate(with = upgrade_v1)] _ | 1: AppConfigV1 => AppConfigV3,
         2: AppConfigV2 => Self,
         3: AppConfigV3 => AppConfig,           // equivalent to `=> Self`
         4: Self,
@@ -687,7 +688,7 @@ assert!(json.contains("oneOf"));
 
 ### Inline Tag Aliases (`|`) & String Version Keys
 
-Use string keys (`"1.0"`, `"2.0"`) or combine multiple homogeneous wire tags with `|` (for example, accepting both `"1"` and `"v1"` string tags, or `1` and `10` integer tags):
+Use string keys (`"1.0"`, `"2.0"`) or combine multiple homogeneous wire tags with `|` (for example, accepting both `"1"` and `"v1"` string tags, or `1` and `10` integer tags). Combining versions that share a wire type and migration path with `|` is best practice: it avoids repeating the type across separate rows and generates a single merged deserialization match arm:
 
 ```rust
 use backwards_compat::backwards_compat;
@@ -790,9 +791,8 @@ impl From<ConfigV1> for Config {
 #[backwards_compat(
     tag = "version",
     versions(
-        _: ConfigV1,
-        _: ConfigV0,
-        1: ConfigV1,
+        _ | 1: ConfigV1 => Self,
+        _: ConfigV0 => 1,
         2: Self,
     )
 )]
@@ -804,12 +804,12 @@ pub struct Config {
 }
 ```
 
-If your struct's fields haven't changed yet and you want to start writing `"version": 1` while still accepting legacy unversioned payloads, use `_: Self`:
+If your struct's fields haven't changed yet and you want to start writing `"version": 1` while still accepting legacy unversioned payloads, combine `1` and `_` on one row with `1 | _: Self`:
 
 ```rust
 use backwards_compat::backwards_compat;
 
-#[backwards_compat(tag = "version", versions(_: Self, 1: Self))]
+#[backwards_compat(tag = "version", versions(1 | _: Self))]
 #[derive(Debug, PartialEq)]
 pub struct Config {
     pub name: String,

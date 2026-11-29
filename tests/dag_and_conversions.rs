@@ -291,6 +291,10 @@ impl From<DupV1> for DupV2 {
         3: DupV2,
     )
 )]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequentialDupTarget {
     pub x: i32,
@@ -331,6 +335,10 @@ impl From<AltB> for AltA {
         2: AltB,
         3: AltA,
     )
+)]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlternatingDupTarget {
@@ -733,6 +741,10 @@ pub struct InheritV2 {
         3: Self,
     )
 )]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardInheritTarget {
     pub summary: String,
@@ -762,6 +774,10 @@ impl From<InheritV2> for ForwardInheritTarget {
         _: InheritV2,
         3: Self,
     )
+)]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReverseInheritTarget {
@@ -882,6 +898,10 @@ impl From<SharedV1> for SharedV2 {
         3: SharedV2,
         4: Self,
     )
+)]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiRowTypeTarget {
@@ -1017,4 +1037,367 @@ fn test_explicit_type_with_fallible_with_fn_and_generics() {
         serialized,
         r#"{"version":3,"port":9000,"tag":"edge","payload":42}"#
     );
+}
+
+// =========================================================================
+// 7. Explicit back-and-forth type migrations (zero deprecation warnings)
+// =========================================================================
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BounceWireA {
+    pub value: i32,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct BounceWireB {
+    pub value: i32,
+}
+
+impl From<BounceWireA> for BounceWireB {
+    fn from(a: BounceWireA) -> Self {
+        Self { value: a.value + 10 }
+    }
+}
+
+impl From<BounceWireB> for BounceWireA {
+    fn from(b: BounceWireB) -> Self {
+        Self { value: b.value * 2 }
+    }
+}
+
+#[backwards_compat(
+    versions(
+        1: BounceWireA => 2,
+        2: BounceWireB => 3,
+        3: BounceWireA,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct BounceTarget {
+    pub value: i32,
+}
+
+impl From<BounceWireA> for BounceTarget {
+    fn from(a: BounceWireA) -> Self {
+        Self { value: a.value + 1 }
+    }
+}
+
+impl From<&BounceTarget> for BounceWireA {
+    fn from(t: &BounceTarget) -> Self {
+        Self { value: t.value }
+    }
+}
+
+#[test]
+fn test_explicit_back_and_forth_wire_type_migration() {
+    use backwards_compat::Migrated;
+
+    // v1: BounceWireA(5) -> BounceWireB(15) -> BounceWireA(30) -> BounceTarget(31)
+    let from_v1: Migrated<BounceTarget> = serde_json::from_str(r#"{"version":1,"value":5}"#).unwrap();
+    assert_eq!(from_v1.value, BounceTarget { value: 31 });
+    assert_eq!(from_v1.source_version, Some(1));
+    assert!(from_v1.was_migrated());
+
+    // v2: BounceWireB(5) -> BounceWireA(10) -> BounceTarget(11)
+    let from_v2: Migrated<BounceTarget> = serde_json::from_str(r#"{"version":2,"value":5}"#).unwrap();
+    assert_eq!(from_v2.value, BounceTarget { value: 11 });
+    assert_eq!(from_v2.source_version, Some(2));
+    assert!(from_v2.was_migrated());
+
+    // v3: BounceWireA(5) -> BounceTarget(6)
+    let from_v3: Migrated<BounceTarget> = serde_json::from_str(r#"{"version":3,"value":5}"#).unwrap();
+    assert_eq!(from_v3.value, BounceTarget { value: 6 });
+    assert_eq!(from_v3.source_version, Some(3));
+    assert!(!from_v3.was_migrated());
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct SelfBounceB {
+    pub value: i32,
+    pub trace: String,
+}
+
+#[backwards_compat(
+    versions(
+        1: Self => 2,
+        2: SelfBounceB => 3,
+        3: Self,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct SelfBounceTarget {
+    pub value: i32,
+    pub trace: String,
+}
+
+impl From<SelfBounceTarget> for SelfBounceB {
+    fn from(t: SelfBounceTarget) -> Self {
+        Self {
+            value: t.value + 100,
+            trace: format!("{}:to_b", t.trace),
+        }
+    }
+}
+
+impl From<SelfBounceB> for SelfBounceTarget {
+    fn from(b: SelfBounceB) -> Self {
+        Self {
+            value: b.value + 1,
+            trace: format!("{}:to_self", b.trace),
+        }
+    }
+}
+
+#[test]
+fn test_explicit_back_and_forth_self_migration() {
+    use backwards_compat::Migrated;
+
+    // v1: shadow wire -> Self -> SelfBounceB -> Self
+    let from_v1: Migrated<SelfBounceTarget> =
+        serde_json::from_str(r#"{"version":1,"value":7,"trace":"v1"}"#).unwrap();
+    assert_eq!(
+        from_v1.value,
+        SelfBounceTarget {
+            value: 108,
+            trace: "v1:to_b:to_self".to_owned(),
+        }
+    );
+    assert_eq!(from_v1.source_version, Some(1));
+    assert!(from_v1.was_migrated());
+
+    // v2: SelfBounceB -> Self
+    let from_v2: Migrated<SelfBounceTarget> =
+        serde_json::from_str(r#"{"version":2,"value":7,"trace":"v2"}"#).unwrap();
+    assert_eq!(
+        from_v2.value,
+        SelfBounceTarget {
+            value: 8,
+            trace: "v2:to_self".to_owned(),
+        }
+    );
+    assert_eq!(from_v2.source_version, Some(2));
+    assert!(from_v2.was_migrated());
+
+    // v3: shadow wire -> Self (no migration steps)
+    let from_v3: Migrated<SelfBounceTarget> =
+        serde_json::from_str(r#"{"version":3,"value":7,"trace":"v3"}"#).unwrap();
+    assert_eq!(
+        from_v3.value,
+        SelfBounceTarget {
+            value: 7,
+            trace: "v3".to_owned(),
+        }
+    );
+    assert_eq!(from_v3.source_version, Some(3));
+    assert!(!from_v3.was_migrated());
+}
+
+// =========================================================================
+// 8. Merged match arms at runtime across internal, adjacent, and external
+// =========================================================================
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct PreV6Wire {
+    pub raw: i32,
+}
+
+#[backwards_compat(
+    versions(
+        "3" | "4" | "5": PreV6Wire => Self,
+        "6": Self,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct MergedInternalStr {
+    pub value: i32,
+}
+
+impl From<PreV6Wire> for MergedInternalStr {
+    fn from(w: PreV6Wire) -> Self {
+        Self { value: w.raw * 2 }
+    }
+}
+
+#[backwards_compat(
+    versions(
+        1 | 2 | 3: PreV6Wire => Self,
+        4: Self,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct MergedInternalInt {
+    pub value: i32,
+}
+
+impl From<PreV6Wire> for MergedInternalInt {
+    fn from(w: PreV6Wire) -> Self {
+        Self { value: w.raw * 2 }
+    }
+}
+
+#[backwards_compat(
+    tag = "ver",
+    content = "data",
+    versions(
+        "3" | "4" | "5": PreV6Wire => Self,
+        "6": Self,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct MergedAdjacentStr {
+    pub value: i32,
+}
+
+impl From<PreV6Wire> for MergedAdjacentStr {
+    fn from(w: PreV6Wire) -> Self {
+        Self { value: w.raw * 2 }
+    }
+}
+
+#[backwards_compat(
+    tag = "ver",
+    content = "data",
+    versions(
+        1 | 2 | 3: PreV6Wire => Self,
+        4: Self,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct MergedAdjacentInt {
+    pub value: i32,
+}
+
+impl From<PreV6Wire> for MergedAdjacentInt {
+    fn from(w: PreV6Wire) -> Self {
+        Self { value: w.raw * 2 }
+    }
+}
+
+#[backwards_compat(
+    external,
+    versions(
+        "3" | "4" | "5": PreV6Wire => Self,
+        "6": Self,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct MergedExternalStr {
+    pub value: i32,
+}
+
+impl From<PreV6Wire> for MergedExternalStr {
+    fn from(w: PreV6Wire) -> Self {
+        Self { value: w.raw * 2 }
+    }
+}
+
+#[backwards_compat(
+    external,
+    versions(
+        1 | 2 | 3: PreV6Wire => Self,
+        4: Self,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct MergedExternalInt {
+    pub value: i32,
+}
+
+impl From<PreV6Wire> for MergedExternalInt {
+    fn from(w: PreV6Wire) -> Self {
+        Self { value: w.raw * 2 }
+    }
+}
+
+#[test]
+fn test_merged_arms_runtime_source_version_all_taggings() {
+    use backwards_compat::Migrated;
+
+    // Internal tagging: Str & Int
+    for tag in ["3", "4", "5"] {
+        let json = format!(r#"{{"version":"{tag}","raw":21}}"#);
+        let m: Migrated<MergedInternalStr> = serde_json::from_str(&json).unwrap();
+        assert_eq!(m.value, MergedInternalStr { value: 42 });
+        assert_eq!(m.source_version, Some(tag));
+        assert!(m.was_migrated());
+    }
+    let m_cur: Migrated<MergedInternalStr> = serde_json::from_str(r#"{"version":"6","value":99}"#).unwrap();
+    assert_eq!(m_cur.value, MergedInternalStr { value: 99 });
+    assert_eq!(m_cur.source_version, Some("6"));
+    assert!(!m_cur.was_migrated());
+
+    for tag in [1u64, 2, 3] {
+        let json = format!(r#"{{"version":{tag},"raw":21}}"#);
+        let m: Migrated<MergedInternalInt> = serde_json::from_str(&json).unwrap();
+        assert_eq!(m.value, MergedInternalInt { value: 42 });
+        assert_eq!(m.source_version, Some(tag));
+        assert!(m.was_migrated());
+    }
+    let m_cur: Migrated<MergedInternalInt> = serde_json::from_str(r#"{"version":4,"value":99}"#).unwrap();
+    assert_eq!(m_cur.value, MergedInternalInt { value: 99 });
+    assert_eq!(m_cur.source_version, Some(4));
+    assert!(!m_cur.was_migrated());
+
+    // Adjacent tagging (map and positional seq): Str & Int
+    for tag in ["3", "4", "5"] {
+        let map_json = format!(r#"{{"ver":"{tag}","data":{{"raw":21}}}}"#);
+        let m_map: Migrated<MergedAdjacentStr> = serde_json::from_str(&map_json).unwrap();
+        assert_eq!(m_map.value, MergedAdjacentStr { value: 42 });
+        assert_eq!(m_map.source_version, Some(tag));
+        assert!(m_map.was_migrated());
+
+        let seq_json = format!(r#"["{tag}",{{"raw":21}}]"#);
+        let m_seq: Migrated<MergedAdjacentStr> = serde_json::from_str(&seq_json).unwrap();
+        assert_eq!(m_seq.value, MergedAdjacentStr { value: 42 });
+        assert_eq!(m_seq.source_version, Some(tag));
+        assert!(m_seq.was_migrated());
+    }
+    let m_cur: Migrated<MergedAdjacentStr> =
+        serde_json::from_str(r#"{"ver":"6","data":{"value":99}}"#).unwrap();
+    assert_eq!(m_cur.source_version, Some("6"));
+    assert!(!m_cur.was_migrated());
+
+    for tag in [1u64, 2, 3] {
+        let map_json = format!(r#"{{"ver":{tag},"data":{{"raw":21}}}}"#);
+        let m_map: Migrated<MergedAdjacentInt> = serde_json::from_str(&map_json).unwrap();
+        assert_eq!(m_map.value, MergedAdjacentInt { value: 42 });
+        assert_eq!(m_map.source_version, Some(tag));
+        assert!(m_map.was_migrated());
+
+        let seq_json = format!(r#"[{tag},{{"raw":21}}]"#);
+        let m_seq: Migrated<MergedAdjacentInt> = serde_json::from_str(&seq_json).unwrap();
+        assert_eq!(m_seq.value, MergedAdjacentInt { value: 42 });
+        assert_eq!(m_seq.source_version, Some(tag));
+        assert!(m_seq.was_migrated());
+    }
+    let m_cur: Migrated<MergedAdjacentInt> =
+        serde_json::from_str(r#"{"ver":4,"data":{"value":99}}"#).unwrap();
+    assert_eq!(m_cur.source_version, Some(4));
+    assert!(!m_cur.was_migrated());
+
+    // External tagging: Str & Int
+    for tag in ["3", "4", "5"] {
+        let json = format!(r#"{{"{tag}":{{"raw":21}}}}"#);
+        let m: Migrated<MergedExternalStr> = serde_json::from_str(&json).unwrap();
+        assert_eq!(m.value, MergedExternalStr { value: 42 });
+        assert_eq!(m.source_version, Some(tag));
+        assert!(m.was_migrated());
+    }
+    let m_cur: Migrated<MergedExternalStr> = serde_json::from_str(r#"{"6":{"value":99}}"#).unwrap();
+    assert_eq!(m_cur.value, MergedExternalStr { value: 99 });
+    assert_eq!(m_cur.source_version, Some("6"));
+    assert!(!m_cur.was_migrated());
+
+    for tag in [1u64, 2, 3] {
+        let json = format!(r#"{{"{tag}":{{"raw":21}}}}"#);
+        let m: Migrated<MergedExternalInt> = serde_json::from_str(&json).unwrap();
+        assert_eq!(m.value, MergedExternalInt { value: 42 });
+        assert_eq!(m.source_version, Some(tag));
+        assert!(m.was_migrated());
+    }
+    let m_cur: Migrated<MergedExternalInt> = serde_json::from_str(r#"{"4":{"value":99}}"#).unwrap();
+    assert_eq!(m_cur.value, MergedExternalInt { value: 99 });
+    assert_eq!(m_cur.source_version, Some(4));
+    assert!(!m_cur.was_migrated());
 }

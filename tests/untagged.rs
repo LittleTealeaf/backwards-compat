@@ -34,6 +34,10 @@ impl From<LegacyV0> for SingleUntaggedModel {
         1: Self,
     )
 )]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
+)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct UntaggedSelfModel {
     pub title: String,

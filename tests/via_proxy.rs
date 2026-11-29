@@ -248,6 +248,10 @@ fn downgrade_rolling(p: &RollingProxy) -> RollingV1 {
         #[current] 2: Self,
     )
 )]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollingProxy {
     pub title: String,

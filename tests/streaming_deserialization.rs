@@ -1102,6 +1102,10 @@ pub struct GenericBoxV1<T> {
         3: Self,
     )
 )]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
+)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct GenericBox<T> {
     pub inner: T,
@@ -1131,6 +1135,10 @@ pub enum GenericEventV1<'a, T> {
         2: GenericEventV1<'a, T>,
         3: Self,
     )
+)]
+#[allow(
+    deprecated,
+    reason = "tests deprecated separate-row duplicate-type inheritance"
 )]
 #[derive(Debug, PartialEq, Eq)]
 pub enum GenericEvent<'a, T> {

@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -17,8 +18,50 @@ struct TaggedArm<'a> {
     de_ty: TokenStream,
     conv_stmts: TokenStream,
     cfg: Option<&'a TokenStream>,
-    version_expr: Option<TokenStream>,
     arm_trait: Option<syn::Ident>,
+}
+
+struct MergedTaggedArm<'a> {
+    arms: Vec<(usize, &'a VersionTag)>,
+    de_ty: &'a TokenStream,
+    conv_stmts: &'a TokenStream,
+    cfg: Option<&'a TokenStream>,
+    arm_trait: Option<&'a syn::Ident>,
+}
+
+fn group_tagged_arms<'a>(arms: &'a [TaggedArm<'a>]) -> Vec<MergedTaggedArm<'a>> {
+    let mut groups: Vec<MergedTaggedArm<'a>> = Vec::with_capacity(arms.len());
+    let mut group_indices: HashMap<(Option<String>, String, String, Option<String>), usize> =
+        HashMap::with_capacity(arms.len());
+
+    for (arm_idx, arm) in arms.iter().enumerate() {
+        let key = (
+            arm.cfg.map(ToString::to_string),
+            arm.de_ty.to_string(),
+            arm.conv_stmts.to_string(),
+            arm.arm_trait.as_ref().map(ToString::to_string),
+        );
+        match group_indices.entry(key) {
+            Entry::Occupied(entry) => {
+                if let Some(group) = groups.get_mut(*entry.get()) {
+                    group.arms.push((arm_idx, arm.tag));
+                }
+            }
+            Entry::Vacant(entry) => {
+                let group_idx = groups.len();
+                entry.insert(group_idx);
+                groups.push(MergedTaggedArm {
+                    arms: vec![(arm_idx, arm.tag)],
+                    de_ty: &arm.de_ty,
+                    conv_stmts: &arm.conv_stmts,
+                    cfg: arm.cfg,
+                    arm_trait: arm.arm_trait.as_ref(),
+                });
+            }
+        }
+    }
+
+    groups
 }
 
 struct UntaggedArm<'a> {
@@ -48,17 +91,94 @@ pub struct DeserializeCore {
     pub untagged: Option<UntaggedDeserializeCore>,
 }
 
-fn wrap_tagged_ok(version_expr: Option<&TokenStream>, track_migrated: bool) -> TokenStream {
-    if track_migrated {
-        let ver = version_expr.expect("version_expr required when track_migrated is true");
-        quote! {
+fn wrap_merged_tagged_ok(
+    tags: &[&VersionTag],
+    version_mode: VersionMode,
+    track_migrated: bool,
+) -> TokenStream {
+    if !track_migrated {
+        return quote!(::core::result::Result::Ok(__val));
+    }
+
+    let (last, init) = tags
+        .split_last()
+        .expect("merged tagged arm must have at least one tag");
+
+    if init.is_empty() {
+        let ver = version_mode.tag_expr(last);
+        return quote! {
             ::core::result::Result::Ok(::backwards_compat::Migrated {
                 value: __val,
                 source_version: ::core::option::Option::Some(#ver),
             })
+        };
+    }
+
+    match version_mode {
+        VersionMode::Int => quote! {
+            ::core::result::Result::Ok(::backwards_compat::Migrated {
+                value: __val,
+                source_version: ::core::option::Option::Some(__tag),
+            })
+        },
+        VersionMode::Str => {
+            let init_lits: Vec<TokenStream> = init.iter().map(|t| version_mode.tag_expr(t)).collect();
+            let last_lit = version_mode.tag_expr(last);
+            quote! {
+                let __source_version: &'static str = match __tag {
+                    #(#init_lits => #init_lits,)*
+                    _ => #last_lit,
+                };
+                ::core::result::Result::Ok(::backwards_compat::Migrated {
+                    value: __val,
+                    source_version: ::core::option::Option::Some(__source_version),
+                })
+            }
         }
-    } else {
-        quote!(::core::result::Result::Ok(__val))
+    }
+}
+
+fn wrap_merged_external_ok(
+    arms: &[(usize, &VersionTag)],
+    version_mode: VersionMode,
+    track_migrated: bool,
+) -> TokenStream {
+    if !track_migrated {
+        return quote!(::core::result::Result::Ok(__val));
+    }
+
+    let (&(_, last_tag), init) = arms
+        .split_last()
+        .expect("merged external arm must have at least one tag");
+    let last_ver = version_mode.tag_expr(last_tag);
+
+    if init.is_empty() {
+        return quote! {
+            ::core::result::Result::Ok(::backwards_compat::Migrated {
+                value: __val,
+                source_version: ::core::option::Option::Some(#last_ver),
+            })
+        };
+    }
+
+    let init_arms: Vec<TokenStream> = init
+        .iter()
+        .map(|&(arm_idx, tag)| {
+            let field_ident = format_ident!("__Arm_{arm_idx}");
+            let ver = version_mode.tag_expr(tag);
+            quote!(__BcExtField::#field_ident => #ver)
+        })
+        .collect();
+
+    quote! {
+        let __source_version = match __field {
+            #(#init_arms,)*
+            _ => #last_ver,
+        };
+        ::core::result::Result::Ok(::backwards_compat::Migrated {
+            value: __val,
+            source_version: ::core::option::Option::Some(__source_version),
+        })
     }
 }
 
@@ -339,7 +459,6 @@ fn emit_external_visitor_body(
     let mut variant_names = Vec::new();
     let mut field_enum_variants = Vec::new();
     let mut str_match_arms = Vec::new();
-    let mut visit_enum_arms = Vec::new();
 
     // Build dense 0..N canonical indices in u64 for `visit_u64` (zero `as` casts).
     let mut idx_stmts = vec![quote!(
@@ -391,32 +510,47 @@ fn emit_external_visitor_body(
             });
             canonical_k += 1;
         }
-
-        let wrap = wrap_tagged_ok(arm.version_expr.as_ref(), ctx.track_migrated);
-        let arm_body = arm.arm_trait.as_ref().map_or_else(
-            || {
-                let de_ty = &arm.de_ty;
-                let conv = &arm.conv_stmts;
-                quote! {
-                    let __val = ::serde::de::VariantAccess::newtype_variant::<#de_ty>(__variant)?;
-                    #conv
-                    #wrap
-                }
-            },
-            |arm_trait| {
-                quote! {
-                    let __val = <#target_ty as #arm_trait<'__de>>::__bc_de_variant(__variant)?;
-                    #wrap
-                }
-            },
-        );
-        visit_enum_arms.push(quote! {
-            #cfg_tokens
-            __BcExtField::#field_ident => {
-                #arm_body
-            }
-        });
     }
+
+    let merged_arms = group_tagged_arms(ctx.tagged_arms);
+    let visit_enum_arms: Vec<TokenStream> = merged_arms
+        .iter()
+        .map(|group| {
+            let cfg_tokens = cfg_attr(group.cfg);
+            let field_pats: Vec<TokenStream> = group
+                .arms
+                .iter()
+                .map(|&(arm_idx, _)| {
+                    let field_ident = format_ident!("__Arm_{arm_idx}");
+                    quote!(__BcExtField::#field_ident)
+                })
+                .collect();
+            let wrap = wrap_merged_external_ok(&group.arms, version_mode, ctx.track_migrated);
+            let arm_body = group.arm_trait.map_or_else(
+                || {
+                    let de_ty = group.de_ty;
+                    let conv = group.conv_stmts;
+                    quote! {
+                        let __val = ::serde::de::VariantAccess::newtype_variant::<#de_ty>(__variant)?;
+                        #conv
+                        #wrap
+                    }
+                },
+                |arm_trait| {
+                    quote! {
+                        let __val = <#target_ty as #arm_trait<'__de>>::__bc_de_variant(__variant)?;
+                        #wrap
+                    }
+                },
+            );
+            quote! {
+                #cfg_tokens
+                #(#field_pats)|* => {
+                    #arm_body
+                }
+            }
+        })
+        .collect();
 
     let str_fallback = match version_mode {
         VersionMode::Int => quote! {
@@ -573,21 +707,27 @@ fn emit_visitor_body(
         }
     };
 
+    let merged_arms = group_tagged_arms(ctx.tagged_arms);
+
     // __bc_dispatch_de: used by internal tagging (fast & slow) and adjacent tagging (slow path).
-    let dispatch_de_arms: Vec<TokenStream> = ctx
-        .tagged_arms
+    let dispatch_de_arms: Vec<TokenStream> = merged_arms
         .iter()
-        .map(|arm| {
-            let cfg_tokens = cfg_attr(arm.cfg);
-            let pat = version_mode.tag_match_pattern(arm.tag);
-            let wrap = wrap_tagged_ok(arm.version_expr.as_ref(), ctx.track_migrated);
-            arm.arm_trait.as_ref().map_or_else(
+        .map(|group| {
+            let cfg_tokens = cfg_attr(group.cfg);
+            let pats: Vec<TokenStream> = group
+                .arms
+                .iter()
+                .map(|&(_, tag)| version_mode.tag_match_pattern(tag))
+                .collect();
+            let tags: Vec<&VersionTag> = group.arms.iter().map(|&(_, tag)| tag).collect();
+            let wrap = wrap_merged_tagged_ok(&tags, version_mode, ctx.track_migrated);
+            group.arm_trait.map_or_else(
                 || {
-                    let de_ty = &arm.de_ty;
-                    let conv = &arm.conv_stmts;
+                    let de_ty = group.de_ty;
+                    let conv = group.conv_stmts;
                     quote! {
                         #cfg_tokens
-                        #pat => {
+                        #(#pats)|* => {
                             let __val = <#de_ty as ::serde::Deserialize<'__de>>::deserialize(__d)?;
                             #conv
                             #wrap
@@ -597,7 +737,7 @@ fn emit_visitor_body(
                 |arm_trait| {
                     quote! {
                         #cfg_tokens
-                        #pat => {
+                        #(#pats)|* => {
                             let __val = <#target_ty as #arm_trait<'__de>>::__bc_de(__d)?;
                             #wrap
                         }
@@ -630,20 +770,24 @@ fn emit_visitor_body(
 
     // Adjacent-tagging streaming helper (AdjacentMapDispatch impl).
     let adjacent_dispatch_impl = content_field_opt.map_or_else(TokenStream::new, |content_field| {
-        let adj_arms: Vec<TokenStream> = ctx
-            .tagged_arms
+        let adj_arms: Vec<TokenStream> = merged_arms
             .iter()
-            .map(|arm| {
-                let cfg_tokens = cfg_attr(arm.cfg);
-                let pat = version_mode.tag_match_pattern(arm.tag);
-                let wrap = wrap_tagged_ok(arm.version_expr.as_ref(), ctx.track_migrated);
-                arm.arm_trait.as_ref().map_or_else(
+            .map(|group| {
+                let cfg_tokens = cfg_attr(group.cfg);
+                let pats: Vec<TokenStream> = group
+                    .arms
+                    .iter()
+                    .map(|&(_, tag)| version_mode.tag_match_pattern(tag))
+                    .collect();
+                let tags: Vec<&VersionTag> = group.arms.iter().map(|&(_, tag)| tag).collect();
+                let wrap = wrap_merged_tagged_ok(&tags, version_mode, ctx.track_migrated);
+                group.arm_trait.map_or_else(
                     || {
-                        let de_ty = &arm.de_ty;
-                        let conv = &arm.conv_stmts;
+                        let de_ty = group.de_ty;
+                        let conv = group.conv_stmts;
                         quote! {
                             #cfg_tokens
-                            #pat => {
+                            #(#pats)|* => {
                                 let __val = ::backwards_compat::__private::read_adjacent_content::<__M, #de_ty>(
                                     __map,
                                     #content_field,
@@ -656,7 +800,7 @@ fn emit_visitor_body(
                     |arm_trait| {
                         quote! {
                             #cfg_tokens
-                            #pat => {
+                            #(#pats)|* => {
                                 let __val = <#target_ty as #arm_trait<'__de>>::__bc_de_adjacent(
                                     __map,
                                     #content_field,
@@ -799,20 +943,25 @@ fn emit_visitor_body(
                 }
             },
             |content_field| {
-                let seq_arms: Vec<TokenStream> = ctx
-                    .tagged_arms
+                let seq_arms: Vec<TokenStream> = merged_arms
                     .iter()
-                    .map(|arm| {
-                        let cfg_tokens = cfg_attr(arm.cfg);
-                        let pat = version_mode.tag_match_pattern(arm.tag);
-                        let wrap = wrap_tagged_ok(arm.version_expr.as_ref(), ctx.track_migrated);
-                        arm.arm_trait.as_ref().map_or_else(
+                    .map(|group| {
+                        let cfg_tokens = cfg_attr(group.cfg);
+                        let pats: Vec<TokenStream> = group
+                            .arms
+                            .iter()
+                            .map(|&(_, tag)| version_mode.tag_match_pattern(tag))
+                            .collect();
+                        let tags: Vec<&VersionTag> =
+                            group.arms.iter().map(|&(_, tag)| tag).collect();
+                        let wrap = wrap_merged_tagged_ok(&tags, version_mode, ctx.track_migrated);
+                        group.arm_trait.map_or_else(
                             || {
-                                let de_ty = &arm.de_ty;
-                                let conv = &arm.conv_stmts;
+                                let de_ty = group.de_ty;
+                                let conv = group.conv_stmts;
                                 quote! {
                                     #cfg_tokens
-                                    #pat => {
+                                    #(#pats)|* => {
                                         let ::core::option::Option::Some(__val) = __seq.next_element::<#de_ty>()? else {
                                             return ::core::result::Result::Err(
                                                 ::serde::de::Error::invalid_length(1, &self),
@@ -826,7 +975,7 @@ fn emit_visitor_body(
                             |arm_trait| {
                                 quote! {
                                     #cfg_tokens
-                                    #pat => {
+                                    #(#pats)|* => {
                                         let __val = <#target_ty as #arm_trait<'__de>>::__bc_de_seq(
                                             &mut __seq,
                                             &self,
@@ -1059,6 +1208,7 @@ pub fn generate_deserialize_core(
         predicates: syn::punctuated::Punctuated::new(),
     });
     let mut seen_de_tys: HashSet<String> = HashSet::new();
+    let mut seen_tagged_arm_traits: HashMap<(String, String, String), syn::Ident> = HashMap::new();
 
     for (i, v) in input.versions.iter().enumerate() {
         if v.tag.is_untagged() {
@@ -1077,24 +1227,30 @@ pub fn generate_deserialize_core(
         )?;
         let conv_stmts =
             generate_arm_conversion_stmts(&v.ty, target_ty, Some(path), wire_mode, &mut migration_pool);
-        let version_expr = track_migrated.then(|| version_mode.tag_expr(&v.tag));
 
         let arm_trait = if is_generic {
             if let Some(ref pred) = path.cfg {
-                let trait_ident = format_ident!("__BcArm_{}", i);
-                helper_defs_list.push(emit_tagged_arm_trait(
-                    &trait_ident,
-                    pred,
-                    &de_ty,
-                    &conv_stmts,
-                    target_ty,
-                    &de_impl_generics,
-                    de_orig_where_clause,
-                    tagging_kind,
-                ));
-                base_wc
-                    .predicates
-                    .push(syn::parse_quote!(#target_ty: #trait_ident<'__de>));
+                let key = (pred.to_string(), de_ty.to_string(), conv_stmts.to_string());
+                let trait_ident = match seen_tagged_arm_traits.entry(key) {
+                    Entry::Occupied(entry) => entry.get().clone(),
+                    Entry::Vacant(entry) => {
+                        let trait_ident = format_ident!("__BcArm_{i}");
+                        helper_defs_list.push(emit_tagged_arm_trait(
+                            &trait_ident,
+                            pred,
+                            &de_ty,
+                            &conv_stmts,
+                            target_ty,
+                            &de_impl_generics,
+                            de_orig_where_clause,
+                            tagging_kind,
+                        ));
+                        base_wc
+                            .predicates
+                            .push(syn::parse_quote!(#target_ty: #trait_ident<'__de>));
+                        entry.insert(trait_ident).clone()
+                    }
+                };
                 Some(trait_ident)
             } else {
                 let key = de_ty.to_string();
@@ -1115,7 +1271,6 @@ pub fn generate_deserialize_core(
             de_ty,
             conv_stmts,
             cfg: path.cfg.as_ref(),
-            version_expr,
             arm_trait,
         });
 
@@ -1143,7 +1298,6 @@ pub fn generate_deserialize_core(
         )?;
         let conv_stmts =
             generate_arm_conversion_stmts(target_ty, target_ty, None, wire_mode, &mut migration_pool);
-        let version_expr = track_migrated.then(|| version_mode.tag_expr(&input.current_version));
 
         if is_generic {
             let key = de_ty.to_string();
@@ -1160,7 +1314,6 @@ pub fn generate_deserialize_core(
             de_ty,
             conv_stmts,
             cfg: None,
-            version_expr,
             arm_trait: None,
         });
 
