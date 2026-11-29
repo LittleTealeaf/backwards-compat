@@ -176,15 +176,15 @@ jobs:
               CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
                 cargo clean -p backwards-compat -p backwards-compat-derive
               CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
-                cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 --save-baseline pr-base
+                cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 --save-baseline pr-base
             )
             git worktree remove --force "$BASE_WORKTREE"
 
             cargo clean -p backwards-compat -p backwards-compat-derive
-            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 --baseline pr-base \
+            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 --baseline pr-base \
               | tee "${RUNNER_TEMP}/bench_output.txt"
           else
-            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 \
+            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 \
               | tee "${RUNNER_TEMP}/bench_output.txt"
           fi
 
