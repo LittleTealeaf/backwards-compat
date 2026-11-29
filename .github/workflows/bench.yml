@@ -73,14 +73,14 @@ jobs:
             (
               cd "$BASE_WORKTREE"
               CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
-                cargo bench --bench serde_bench -- --warm-up-time 1 --measurement-time 2 --save-baseline base
+                cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 --save-baseline base
             )
             git worktree remove --force "$BASE_WORKTREE"
 
-            cargo bench --bench serde_bench -- --warm-up-time 1 --measurement-time 2 --baseline base \
+            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 --baseline base \
               | tee "${RUNNER_TEMP}/bench_output.txt"
           else
-            cargo bench --bench serde_bench -- --warm-up-time 1 --measurement-time 2 \
+            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 50 \
               | tee "${RUNNER_TEMP}/bench_output.txt"
           fi
 
