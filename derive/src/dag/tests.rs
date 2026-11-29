@@ -1491,3 +1491,244 @@ fn test_dag_deserialize_false_allows_unconditional_before_cfg_gated_version() {
         );
     }
 }
+
+#[test]
+fn test_dag_duplicate_type_inheritance_deprecation_warnings() {
+    let expected_substr = "implicit duplicate-type transition inheritance across separate rows";
+
+    // Separate-row duplicate-type inheritance records a deprecation warning on the inheriting row.
+    for tokens in [
+        quote::quote! {
+            versions = [
+                1: V1,
+                2: V1,
+                3: V2,
+            ]
+        },
+        quote::quote! {
+            versions = [
+                _: V1,
+                1: V1 => Self,
+                2: Self,
+            ]
+        },
+        quote::quote! {
+            versions = [
+                1: V1 => V3,
+                2: V1,
+                3: V3,
+            ]
+        },
+    ] {
+        let plan = resolve_tokens(tokens, parse_quote!(Target)).unwrap();
+        assert_eq!(plan.legacy_warnings.len(), 1);
+        assert!(plan.legacy_warnings[0].note.contains(expected_substr));
+    }
+
+    // A pipe-combined row inheriting from a different separate row emits only ONE warning per row.
+    let pipe_inheriting_plan = resolve_tokens(
+        quote::quote! {
+            versions = [
+                1 | 2: V1,
+                3: V1 => Self,
+                4: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+    assert_eq!(pipe_inheriting_plan.legacy_warnings.len(), 1);
+    assert!(
+        pipe_inheriting_plan.legacy_warnings[0]
+            .note
+            .contains(expected_substr)
+    );
+
+    // Same-row pipe-combined entries record ZERO warnings.
+    for tokens in [
+        quote::quote! {
+            versions = [
+                1 | 2: V1,
+                3: Self,
+            ]
+        },
+        quote::quote! {
+            versions = [
+                _ | 1: V1,
+                2: Self,
+            ]
+        },
+        quote::quote! {
+            versions = [
+                1 | 2: V1 => Self,
+                3: Self,
+            ]
+        },
+    ] {
+        let plan = resolve_tokens(tokens, parse_quote!(Target)).unwrap();
+        assert!(
+            plan.legacy_warnings.is_empty(),
+            "same-row pipe-combined entries should not emit deprecation warnings, got: {:?}",
+            plan.legacy_warnings
+        );
+    }
+
+    // `deserialize = false` records ZERO warnings even with separate-row duplicate types.
+    let ser_only_plan = resolve_tokens(
+        quote::quote! {
+            deserialize = false,
+            versions = [
+                #[serializable] 1: V1,
+                #[serializable] 2: V1,
+                3: V2,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+    assert!(ser_only_plan.legacy_warnings.is_empty());
+}
+
+#[test]
+fn test_dag_explicit_back_and_forth_type_migrations() {
+    use quote::ToTokens as _;
+
+    // 1: TypeA => 2, 2: TypeB => 3, 3: TypeA with distinct #[migrate(...)] per step
+    let plan1 = resolve_tokens(
+        quote::quote! {
+            versions = [
+                #[migrate(with = a_to_b)] 1: TypeA => 2,
+                #[migrate(try_from)] 2: TypeB => 3,
+                #[migrate(with = a_to_target)] 3: TypeA,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+    assert!(plan1.legacy_warnings.is_empty());
+    assert_eq!(plan1.paths.len(), 3);
+
+    assert_eq!(
+        step_pairs(&plan1.paths[0]),
+        vec![
+            ("TypeA".into(), "TypeB".into()),
+            ("TypeB".into(), "TypeA".into()),
+            ("TypeA".into(), "Target".into()),
+        ]
+    );
+    assert_eq!(
+        plan1.paths[0].steps[0]
+            .with_fn
+            .as_ref()
+            .unwrap()
+            .to_token_stream()
+            .to_string(),
+        "a_to_b"
+    );
+    assert!(!plan1.paths[0].steps[0].fallible);
+    assert!(plan1.paths[0].steps[1].fallible);
+    assert!(plan1.paths[0].steps[1].with_fn.is_none());
+    assert_eq!(
+        plan1.paths[0].steps[2]
+            .with_fn
+            .as_ref()
+            .unwrap()
+            .to_token_stream()
+            .to_string(),
+        "a_to_target"
+    );
+    assert!(!plan1.paths[0].steps[2].fallible);
+
+    assert_eq!(
+        step_pairs(&plan1.paths[1]),
+        vec![
+            ("TypeB".into(), "TypeA".into()),
+            ("TypeA".into(), "Target".into()),
+        ]
+    );
+    assert!(plan1.paths[1].steps[0].fallible);
+    assert_eq!(
+        plan1.paths[1].steps[1]
+            .with_fn
+            .as_ref()
+            .unwrap()
+            .to_token_stream()
+            .to_string(),
+        "a_to_target"
+    );
+
+    assert_eq!(
+        step_pairs(&plan1.paths[2]),
+        vec![("TypeA".into(), "Target".into())]
+    );
+    assert_eq!(
+        plan1.paths[2].steps[0]
+            .with_fn
+            .as_ref()
+            .unwrap()
+            .to_token_stream()
+            .to_string(),
+        "a_to_target"
+    );
+
+    // 1: TypeA => 2, 2: TypeB => 3, 3: TypeA => 4, 4: Self
+    let plan2 = resolve_tokens(
+        quote::quote! {
+            versions = [
+                1: TypeA => 2,
+                2: TypeB => 3,
+                3: TypeA => 4,
+                4: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+    assert!(plan2.legacy_warnings.is_empty());
+    assert_eq!(
+        step_pairs(&plan2.paths[0]),
+        vec![
+            ("TypeA".into(), "TypeB".into()),
+            ("TypeB".into(), "TypeA".into()),
+            ("TypeA".into(), "Target".into()),
+        ]
+    );
+    assert_eq!(
+        step_pairs(&plan2.paths[1]),
+        vec![
+            ("TypeB".into(), "TypeA".into()),
+            ("TypeA".into(), "Target".into()),
+        ]
+    );
+    assert_eq!(
+        step_pairs(&plan2.paths[2]),
+        vec![("TypeA".into(), "Target".into())]
+    );
+    assert!(plan2.paths[3].steps.is_empty());
+
+    // 1: Self => 2, 2: TypeB => 3, 3: Self
+    let plan3 = resolve_tokens(
+        quote::quote! {
+            versions = [
+                1: Self => 2,
+                2: TypeB => 3,
+                3: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+    assert!(plan3.legacy_warnings.is_empty());
+    assert_eq!(
+        step_pairs(&plan3.paths[0]),
+        vec![
+            ("Target".into(), "TypeB".into()),
+            ("TypeB".into(), "Target".into()),
+        ]
+    );
+    assert_eq!(
+        step_pairs(&plan3.paths[1]),
+        vec![("TypeB".into(), "Target".into())]
+    );
+    assert!(plan3.paths[2].steps.is_empty());
+}

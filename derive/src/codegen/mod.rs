@@ -24,12 +24,12 @@ use ser::generate_backwards_compat_serialize;
 
 // LEGACY (deprecated): remove in 5.0
 /// Emits compile-time `#[deprecated]` warnings for each recorded legacy attribute usage.
-pub fn emit_legacy_deprecation_warnings(
-    warnings: &[LegacyAttrWarning],
-    allow_attrs: &[syn::Attribute],
-) -> TokenStream {
+pub fn emit_legacy_deprecation_warnings<'a, I>(warnings: I, allow_attrs: &[syn::Attribute]) -> TokenStream
+where
+    I: IntoIterator<Item = &'a LegacyAttrWarning>,
+{
     let mut out = TokenStream::new();
-    for (idx, w) in warnings.iter().enumerate() {
+    for (idx, w) in warnings.into_iter().enumerate() {
         let fn_ident = format_ident!("__bc_deprecated_legacy_attr_{idx}", span = w.span);
         let call_ident = format_ident!("__bc_deprecated_legacy_attr_{idx}", span = w.span);
         let note = w.note;
@@ -482,8 +482,10 @@ pub fn generate_backwards_compat(
     };
 
     let extra = extra_items.unwrap_or_default();
-    let legacy_deprecation_warnings =
-        emit_legacy_deprecation_warnings(&input.legacy_warnings, &input.allow_attrs);
+    let legacy_deprecation_warnings = emit_legacy_deprecation_warnings(
+        input.legacy_warnings.iter().chain(&dag_plan.legacy_warnings),
+        &input.allow_attrs,
+    );
 
     let version_ty = version_mode.version_ty();
     let current_version_expr = version_mode.tag_expr(&input.current_version);

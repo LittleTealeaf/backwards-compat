@@ -1338,3 +1338,559 @@ fn test_emit_legacy_deprecation_warnings() {
     assert!(!canonical_rendered.contains("deprecated"));
     syn::parse2::<syn::File>(canonical_gen).unwrap();
 }
+
+#[test]
+fn test_merged_tagged_arms_internal_int_and_str() {
+    // Int mode: pipe-combined + identical separate non-adjacent row
+    let int_input = parse_test_input(quote! {
+        versions = [
+            1 | 10: ModelV1 => 3,
+            2: ModelV2 => 3,
+            20: ModelV1 => 3,
+            3: ModelV3,
+        ]
+    });
+    let int_plan = resolve_dag(&int_input).unwrap();
+
+    // track_migrated = false
+    let int_plain =
+        generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, false).unwrap();
+    let int_plain_str = int_plain.base_body.to_string();
+    assert!(int_plain_str.contains("1u64 | 10u64 | 20u64 =>"));
+    assert_eq!(
+        int_plain_str
+            .matches("< ModelV1 as :: serde :: Deserialize < '__de >> :: deserialize (__d) ?")
+            .count(),
+        1
+    );
+    assert!(int_plain_str.find("1u64 | 10u64 | 20u64 =>").unwrap() < int_plain_str.find("2u64 =>").unwrap());
+    assert!(int_plain_str.contains(":: core :: result :: Result :: Ok (__val)"));
+    assert!(!int_plain_str.contains("Migrated"));
+
+    // track_migrated = true
+    let int_mig = generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, true).unwrap();
+    let int_mig_str = int_mig.base_body.to_string();
+    assert!(int_mig_str.contains("1u64 | 10u64 | 20u64 =>"));
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (__tag)")
+            .count(),
+        1
+    );
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (2u64)")
+            .count(),
+        1
+    );
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (3u64)")
+            .count(),
+        1
+    );
+    assert_eq!(int_mig_str.matches("match __tag").count(), 1);
+    syn::parse2::<syn::File>(generate_for_test(&int_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
+
+    // Str mode: pipe-combined + identical separate non-adjacent row
+    let str_input = parse_test_input(quote! {
+        versions = [
+            "v1" | "1.0": ModelV1 => "v3",
+            "v2": ModelV2 => "v3",
+            "1.1": ModelV1 => "v3",
+            "v3": ModelV3,
+        ]
+    });
+    let str_plan = resolve_dag(&str_input).unwrap();
+
+    // track_migrated = false
+    let str_plain =
+        generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, false).unwrap();
+    let str_plain_str = str_plain.base_body.to_string();
+    assert!(str_plain_str.contains("\"v1\" | \"1.0\" | \"1.1\" =>"));
+    assert_eq!(
+        str_plain_str
+            .matches("< ModelV1 as :: serde :: Deserialize < '__de >> :: deserialize (__d) ?")
+            .count(),
+        1
+    );
+    assert!(
+        str_plain_str.find("\"v1\" | \"1.0\" | \"1.1\" =>").unwrap()
+            < str_plain_str.find("\"v2\" =>").unwrap()
+    );
+    assert!(!str_plain_str.contains("Migrated"));
+    assert!(!str_plain_str.contains("__source_version"));
+
+    // track_migrated = true
+    let str_mig = generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, true).unwrap();
+    let str_mig_str = str_mig.base_body.to_string();
+    assert!(str_mig_str.contains(
+        "let __source_version : & 'static str = match __tag { \"v1\" => \"v1\" , \"1.0\" => \"1.0\" , _ => \"1.1\" , } ;"
+    ));
+    assert_eq!(
+        str_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (__source_version)")
+            .count(),
+        1
+    );
+    assert_eq!(
+        str_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (\"v2\")")
+            .count(),
+        1
+    );
+    assert_eq!(
+        str_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (\"v3\")")
+            .count(),
+        1
+    );
+    // 1 outer match __tag + 1 inner match __tag for the merged arm; single-tag arms have no inner match
+    assert_eq!(str_mig_str.matches("match __tag").count(), 2);
+    syn::parse2::<syn::File>(generate_for_test(&str_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
+}
+
+#[test]
+fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
+    // Int mode adjacent tagging
+    let int_input = parse_test_input(quote! {
+        tag = "ver",
+        content = "data",
+        versions = [
+            1 | 10: ModelV1 => 3,
+            2: ModelV2 => 3,
+            20: ModelV1 => 3,
+            3: ModelV3,
+        ]
+    });
+    let int_plan = resolve_dag(&int_input).unwrap();
+
+    let int_plain =
+        generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, false).unwrap();
+    let int_plain_str = int_plain.base_body.to_string();
+    // Merged across dispatch_tagged, dispatch_adjacent_streaming, and visit_seq
+    assert_eq!(int_plain_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
+    assert_eq!(
+        int_plain_str
+            .matches("< ModelV1 as :: serde :: Deserialize < '__de >> :: deserialize (__d) ?")
+            .count(),
+        1
+    );
+    assert_eq!(
+        int_plain_str
+            .matches("read_adjacent_content :: < __M , ModelV1 >")
+            .count(),
+        1
+    );
+    assert_eq!(
+        int_plain_str
+            .matches("__seq . next_element :: < ModelV1 > () ?")
+            .count(),
+        1
+    );
+    assert!(!int_plain_str.contains("Migrated"));
+
+    let int_mig = generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, true).unwrap();
+    let int_mig_str = int_mig.base_body.to_string();
+    assert_eq!(int_mig_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (__tag)")
+            .count(),
+        3
+    );
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (2u64)")
+            .count(),
+        3
+    );
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (3u64)")
+            .count(),
+        3
+    );
+    assert_eq!(int_mig_str.matches("match __tag").count(), 3);
+    syn::parse2::<syn::File>(generate_for_test(&int_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
+
+    // Str mode adjacent tagging
+    let str_input = parse_test_input(quote! {
+        tag = "ver",
+        content = "data",
+        versions = [
+            "v1" | "1.0": ModelV1 => "v3",
+            "v2": ModelV2 => "v3",
+            "1.1": ModelV1 => "v3",
+            "v3": ModelV3,
+        ]
+    });
+    let str_plan = resolve_dag(&str_input).unwrap();
+
+    let str_plain =
+        generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, false).unwrap();
+    let str_plain_str = str_plain.base_body.to_string();
+    assert_eq!(str_plain_str.matches("\"v1\" | \"1.0\" | \"1.1\" =>").count(), 3);
+    assert_eq!(
+        str_plain_str
+            .matches("read_adjacent_content :: < __M , ModelV1 >")
+            .count(),
+        1
+    );
+    assert_eq!(
+        str_plain_str
+            .matches("__seq . next_element :: < ModelV1 > () ?")
+            .count(),
+        1
+    );
+    assert!(!str_plain_str.contains("__source_version"));
+
+    let str_mig = generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, true).unwrap();
+    let str_mig_str = str_mig.base_body.to_string();
+    assert_eq!(
+        str_mig_str
+            .matches(
+                "let __source_version : & 'static str = match __tag { \"v1\" => \"v1\" , \"1.0\" => \"1.0\" , _ => \"1.1\" , } ;"
+            )
+            .count(),
+        3
+    );
+    assert_eq!(
+        str_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (\"v2\")")
+            .count(),
+        3
+    );
+    assert_eq!(
+        str_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (\"v3\")")
+            .count(),
+        3
+    );
+    // 3 outer match __tag + 3 inner match __tag (1 per dispatch site); none for single-tag arms
+    assert_eq!(str_mig_str.matches("match __tag").count(), 6);
+    syn::parse2::<syn::File>(generate_for_test(&str_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
+}
+
+#[test]
+fn test_merged_tagged_arms_external_int_and_str() {
+    // Int mode external tagging
+    let int_input = parse_test_input(quote! {
+        external,
+        versions = [
+            1 | 10: ModelV1 => 3,
+            2: ModelV2 => 3,
+            20: ModelV1 => 3,
+            3: ModelV3,
+        ]
+    });
+    let int_plan = resolve_dag(&int_input).unwrap();
+
+    let int_plain =
+        generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, false).unwrap();
+    let int_plain_str = int_plain.base_body.to_string();
+    // Preserves __BcExtField variants, __VARIANTS (canonical only), idx_stmts, u64 & str arms
+    assert!(
+        int_plain_str.contains("enum __BcExtField { __Arm_0 , __Arm_1 , __Arm_2 , __Arm_3 , __Arm_4 , }")
+    );
+    assert!(
+        int_plain_str.contains(
+            "const __VARIANTS : & 'static [& 'static str] = & [\"1\" , \"2\" , \"20\" , \"3\" ,] ;"
+        )
+    );
+    assert!(int_plain_str.contains("const __BC_EXT_DE_IDX_3 : u64 = __BC_EXT_DE_N_3 ;"));
+    assert!(
+        int_plain_str
+            .contains("__BC_EXT_DE_IDX_2 => :: core :: result :: Result :: Ok (__BcExtField :: __Arm_3)")
+    );
+    assert!(int_plain_str.contains("\"10\" => :: core :: result :: Result :: Ok (__BcExtField :: __Arm_1)"));
+    // Merged visit_enum arm in declaration order of first appearance
+    assert!(
+        int_plain_str
+            .contains("__BcExtField :: __Arm_0 | __BcExtField :: __Arm_1 | __BcExtField :: __Arm_3 =>")
+    );
+    assert!(
+        int_plain_str
+            .find("__BcExtField :: __Arm_0 | __BcExtField :: __Arm_1 | __BcExtField :: __Arm_3 =>")
+            .unwrap()
+            < int_plain_str.find("__BcExtField :: __Arm_2 =>").unwrap()
+    );
+    assert_eq!(
+        int_plain_str
+            .matches("newtype_variant :: < ModelV1 > (__variant) ?")
+            .count(),
+        1
+    );
+    assert!(!int_plain_str.contains("Migrated"));
+
+    let int_mig = generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, true).unwrap();
+    let int_mig_str = int_mig.base_body.to_string();
+    assert!(int_mig_str.contains(
+        "let __source_version = match __field { __BcExtField :: __Arm_0 => 1u64 , __BcExtField :: __Arm_1 => 10u64 , _ => 20u64 , } ;"
+    ));
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (__source_version)")
+            .count(),
+        1
+    );
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (2u64)")
+            .count(),
+        1
+    );
+    assert_eq!(
+        int_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (3u64)")
+            .count(),
+        1
+    );
+    // 1 outer match __field + 1 inner match __field; single-tag arms have no inner match
+    assert_eq!(int_mig_str.matches("match __field").count(), 2);
+    syn::parse2::<syn::File>(generate_for_test(&int_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
+
+    // Str mode external tagging
+    let str_input = parse_test_input(quote! {
+        external,
+        versions = [
+            "v1" | "1.0": ModelV1 => "v3",
+            "v2": ModelV2 => "v3",
+            "1.1": ModelV1 => "v3",
+            "v3": ModelV3,
+        ]
+    });
+    let str_plan = resolve_dag(&str_input).unwrap();
+
+    let str_mig = generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, true).unwrap();
+    let str_mig_str = str_mig.base_body.to_string();
+    assert!(
+        str_mig_str
+            .contains("__BcExtField :: __Arm_0 | __BcExtField :: __Arm_1 | __BcExtField :: __Arm_3 =>")
+    );
+    assert!(str_mig_str.contains(
+        "let __source_version = match __field { __BcExtField :: __Arm_0 => \"v1\" , __BcExtField :: __Arm_1 => \"1.0\" , _ => \"1.1\" , } ;"
+    ));
+    assert_eq!(
+        str_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (\"v2\")")
+            .count(),
+        1
+    );
+    assert_eq!(
+        str_mig_str
+            .matches("source_version : :: core :: option :: Option :: Some (\"v3\")")
+            .count(),
+        1
+    );
+    assert_eq!(str_mig_str.matches("match __field").count(), 2);
+    syn::parse2::<syn::File>(generate_for_test(&str_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
+}
+
+#[test]
+fn test_generic_cfg_arm_trait_deduplication_and_separation() {
+    let make_generic_input = |args_tokens: proc_macro2::TokenStream| -> BackwardsCompatInput {
+        let args: BackwardsCompatArgs = syn::parse2(args_tokens).unwrap();
+        let target_ty: syn::Type = syn::parse_quote!(GenericModel<T>);
+        let vis: syn::Visibility = syn::parse_quote!(pub);
+        let generics: syn::Generics = syn::parse_quote!(<T>);
+        args.into_input(target_ty, vis, generics).unwrap()
+    };
+
+    // Shared (cfg, de_ty, conv_stmts) across pipe-combined and separate rows -> single __BcArm_0
+    let shared_internal = make_generic_input(quote! {
+        versions = [
+            #[cfg(feature = "v1")]
+            1 | 10: GenericV1<T> => 3,
+            #[cfg(feature = "v1")]
+            20: GenericV1<T> => 3,
+            3: GenericV3<T>,
+        ]
+    });
+    let shared_plan = resolve_dag(&shared_internal).unwrap();
+    let shared_de =
+        generate_deserialize_core(&shared_internal, &shared_plan, SelfWireMode::Disallowed, false).unwrap();
+    let shared_helpers = shared_de.helper_defs.to_string();
+    let shared_wc = shared_de
+        .base_where_clause
+        .as_ref()
+        .map(|wc| quote!(#wc).to_string())
+        .unwrap_or_default();
+    let shared_body = shared_de.base_body.to_string();
+    assert_eq!(shared_helpers.matches("trait __BcArm_0 < '__de >").count(), 1);
+    assert!(!shared_helpers.contains("__BcArm_1"));
+    assert!(!shared_helpers.contains("__BcArm_2"));
+    assert_eq!(
+        shared_wc
+            .matches("GenericModel < T > : __BcArm_0 < '__de >")
+            .count(),
+        1
+    );
+    assert!(shared_body.contains(
+        "# [cfg (feature = \"v1\")] 1u64 | 10u64 | 20u64 => { let __val = < GenericModel < T > as __BcArm_0 < '__de >> :: __bc_de (__d) ? ;"
+    ));
+    syn::parse2::<syn::File>(generate_for_test(&shared_internal, SelfWireMode::Disallowed, None).unwrap())
+        .unwrap();
+
+    // Shared cfg-gated generic trait in adjacent tagging
+    let shared_adj = make_generic_input(quote! {
+        tag = "ver",
+        content = "data",
+        versions = [
+            #[cfg(feature = "v1")]
+            1 | 10: GenericV1<T> => 3,
+            3: GenericV3<T>,
+        ]
+    });
+    let shared_adj_plan = resolve_dag(&shared_adj).unwrap();
+    let shared_adj_de =
+        generate_deserialize_core(&shared_adj, &shared_adj_plan, SelfWireMode::Disallowed, false).unwrap();
+    let adj_helpers = shared_adj_de.helper_defs.to_string();
+    let adj_body = shared_adj_de.base_body.to_string();
+    assert_eq!(adj_helpers.matches("trait __BcArm_0 < '__de >").count(), 1);
+    assert!(!adj_helpers.contains("__BcArm_1"));
+    assert!(adj_body.contains("__bc_de_adjacent"));
+    assert!(adj_body.contains("__bc_de_seq"));
+    assert_eq!(
+        adj_body
+            .matches("# [cfg (feature = \"v1\")] 1u64 | 10u64 =>")
+            .count(),
+        3
+    );
+    syn::parse2::<syn::File>(generate_for_test(&shared_adj, SelfWireMode::Disallowed, None).unwrap())
+        .unwrap();
+
+    // Shared cfg-gated generic trait in external tagging
+    let shared_ext = make_generic_input(quote! {
+        external,
+        versions = [
+            #[cfg(feature = "v1")]
+            1 | 10: GenericV1<T> => 3,
+            3: GenericV3<T>,
+        ]
+    });
+    let shared_ext_plan = resolve_dag(&shared_ext).unwrap();
+    let shared_ext_de =
+        generate_deserialize_core(&shared_ext, &shared_ext_plan, SelfWireMode::Disallowed, false).unwrap();
+    let ext_helpers = shared_ext_de.helper_defs.to_string();
+    let ext_body = shared_ext_de.base_body.to_string();
+    assert_eq!(ext_helpers.matches("trait __BcArm_0 < '__de >").count(), 1);
+    assert!(!ext_helpers.contains("__BcArm_1"));
+    assert!(ext_body.contains(
+        "# [cfg (feature = \"v1\")] __BcExtField :: __Arm_0 | __BcExtField :: __Arm_1 => { let __val = < GenericModel < T > as __BcArm_0 < '__de >> :: __bc_de_variant (__variant) ? ;"
+    ));
+    syn::parse2::<syn::File>(generate_for_test(&shared_ext, SelfWireMode::Disallowed, None).unwrap())
+        .unwrap();
+
+    // Distinct cfg, distinct de_ty, and distinct conv_stmts -> separate traits and bounds
+    let distinct_input = make_generic_input(quote! {
+        versions = [
+            #[cfg(feature = "a")]
+            1: GenericV1<T> => 5,
+            #[cfg(feature = "b")]
+            2: GenericV1<T> => 5,
+            #[cfg(feature = "a")]
+            3: GenericV2<T> => 5,
+            #[cfg(feature = "a")]
+            #[migrate(with = custom_v1)]
+            4: GenericV1<T> => 5,
+            5: GenericV5<T>,
+        ]
+    });
+    let distinct_plan = resolve_dag(&distinct_input).unwrap();
+    let distinct_de =
+        generate_deserialize_core(&distinct_input, &distinct_plan, SelfWireMode::Disallowed, false).unwrap();
+    let distinct_helpers = distinct_de.helper_defs.to_string();
+    let distinct_wc = distinct_de
+        .base_where_clause
+        .as_ref()
+        .map(|wc| quote!(#wc).to_string())
+        .unwrap_or_default();
+    let distinct_body = distinct_de.base_body.to_string();
+    for idx in 0..4 {
+        let trait_decl = format!("trait __BcArm_{idx} < '__de >");
+        let bound = format!("GenericModel < T > : __BcArm_{idx} < '__de >");
+        assert_eq!(distinct_helpers.matches(&trait_decl).count(), 1);
+        assert_eq!(distinct_wc.matches(&bound).count(), 1);
+    }
+    assert!(!distinct_helpers.contains("__BcArm_4"));
+    assert!(distinct_body.contains("# [cfg (feature = \"a\")] 1u64 =>"));
+    assert!(distinct_body.contains("# [cfg (feature = \"b\")] 2u64 =>"));
+    assert!(distinct_body.contains("# [cfg (feature = \"a\")] 3u64 =>"));
+    assert!(distinct_body.contains("# [cfg (feature = \"a\")] 4u64 =>"));
+    syn::parse2::<syn::File>(generate_for_test(&distinct_input, SelfWireMode::Disallowed, None).unwrap())
+        .unwrap();
+}
+
+#[test]
+fn test_emit_duplicate_type_inheritance_deprecation_warnings() {
+    // Separate-row duplicate-type inheritance combined with legacy #[fallible] and #[with(...)]
+    // emits unique __bc_deprecated_legacy_attr_{idx} items and forwards #[allow(deprecated)].
+    let mut combined_input = parse_test_input(quote! {
+        versions = [
+            1: ModelV1,
+            #[fallible] 2: ModelV1,
+            #[with(up_v2)] 3: ModelV2,
+            4: ModelV3,
+        ]
+    });
+    combined_input.allow_attrs = vec![syn::parse_quote!(#[allow(deprecated)])];
+    let combined_gen = generate_for_test(&combined_input, SelfWireMode::Disallowed, None).unwrap();
+    let combined_rendered = combined_gen.to_string();
+
+    assert!(combined_rendered.contains(
+        "# [deprecated (note = \"deprecated: use `#[migrate(try_from)]` instead of `#[fallible]`\")]"
+    ));
+    assert!(combined_rendered.contains(
+        "# [deprecated (note = \"deprecated: use `#[migrate(with = fn_path)]` instead of `#[with(...)]`\")]"
+    ));
+    assert!(combined_rendered.contains(
+        "# [deprecated (note = \"deprecated: implicit duplicate-type transition inheritance across separate rows will be removed in 5.0; combine versions on one row with `|` (e.g. `1 | 2: Type => Target`) or specify an explicit `=>` transition\")]"
+    ));
+    assert_eq!(
+        combined_rendered
+            .matches("const fn __bc_deprecated_legacy_attr_0 ()")
+            .count(),
+        1
+    );
+    assert_eq!(
+        combined_rendered
+            .matches("const fn __bc_deprecated_legacy_attr_1 ()")
+            .count(),
+        1
+    );
+    assert_eq!(
+        combined_rendered
+            .matches("const fn __bc_deprecated_legacy_attr_2 ()")
+            .count(),
+        1
+    );
+    assert!(!combined_rendered.contains("__bc_deprecated_legacy_attr_3"));
+    assert!(
+        combined_rendered
+            .contains("# [allow (deprecated)] const _ : () = __bc_deprecated_legacy_attr_2 () ;")
+    );
+    syn::parse2::<syn::File>(combined_gen).unwrap();
+
+    // Same-row `1 | 2: ModelV1 => Self` emits NO deprecation item.
+    let owned_shadow = format_ident!("TargetModelWire");
+    let borrowed_shadow = format_ident!("TargetModelBorrowedWire");
+    let shadow_info = ShadowWireInfo {
+        owned_ident: &owned_shadow,
+        borrowed_ident: &borrowed_shadow,
+        borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
+        construct_borrowed: quote!(TargetModelBorrowedWire {}),
+        is_unit_struct: false,
+    };
+    let pipe_input = parse_test_input(quote! {
+        versions = [
+            1 | 2: ModelV1 => Self,
+            3: Self,
+        ]
+    });
+    let pipe_gen = generate_for_test(&pipe_input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
+    let pipe_rendered = pipe_gen.to_string();
+    assert!(!pipe_rendered.contains("__bc_deprecated_legacy_attr_"));
+    assert!(!pipe_rendered.contains("deprecated"));
+    syn::parse2::<syn::File>(pipe_gen).unwrap();
+}

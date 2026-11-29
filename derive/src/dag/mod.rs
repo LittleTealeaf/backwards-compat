@@ -2,7 +2,9 @@ use quote::ToTokens as _;
 use std::collections::{HashMap, HashSet};
 use syn::{Error, Result, Type};
 
-use crate::parse::{BackwardsCompatInput, ExplicitNext, SerializeConvertMode, VersionEntry, VersionTag};
+use crate::parse::{
+    BackwardsCompatInput, ExplicitNext, LegacyAttrWarning, SerializeConvertMode, VersionEntry, VersionTag,
+};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code, reason = "debug and DAG introspection fields")]
@@ -76,6 +78,8 @@ pub struct DagPlan {
     pub serialize_wire_ty: Type,
     pub serialize_target_is_wire: bool,
     pub serialize_mode: SerializeConvertMode,
+    // LEGACY (deprecated): remove in 5.0
+    pub legacy_warnings: Vec<LegacyAttrWarning>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +233,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
             serialize_wire_ty: input.target_ty.clone(),
             serialize_target_is_wire: true,
             serialize_mode: SerializeConvertMode::Into,
+            legacy_warnings: Vec::new(),
         });
     }
 
@@ -319,6 +324,35 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         }
     }
 
+    // LEGACY (deprecated): remove in 5.0
+    let mut row_ids: Vec<usize> = Vec::with_capacity(n);
+    let mut current_row = 0usize;
+    for (idx, v) in input.versions.iter().enumerate() {
+        if idx > 0 && !v.is_alias {
+            current_row += 1;
+        }
+        row_ids.push(current_row);
+    }
+
+    // LEGACY (deprecated): remove in 5.0
+    let mut legacy_warnings: Vec<LegacyAttrWarning> = Vec::new();
+    let mut last_warned_row: Option<usize> = None;
+    let mut record_inheritance_warning = |i: usize, src_idx: usize, tag_span: proc_macro2::Span| {
+        if !input.deserialize {
+            return;
+        }
+        let row_i = row_ids.get(i).copied();
+        let row_src = row_ids.get(src_idx).copied();
+        if row_i != row_src && last_warned_row != row_i {
+            // LEGACY (deprecated): remove in 5.0
+            legacy_warnings.push(LegacyAttrWarning {
+                span: tag_span,
+                note: "deprecated: implicit duplicate-type transition inheritance across separate rows will be removed in 5.0; combine versions on one row with `|` (e.g. `1 | 2: Type => Target`) or specify an explicit `=>` transition",
+            });
+            last_warned_row = row_i;
+        }
+    };
+
     let mut transition_sources: Vec<usize> = (0..n).collect();
     for (i, v) in input.versions.iter().enumerate() {
         if v.explicit_next.is_none() && !v.tag.matches(&input.current_version) {
@@ -336,6 +370,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
                 if let Some(src_slot) = transition_sources.get_mut(i) {
                     *src_slot = src_idx;
                 }
+                record_inheritance_warning(i, src_idx, v.tag_span);
             } else {
                 let last_same_idx = if v.cfgs.is_empty() {
                     last_uncond.get(&v.ty).copied().unwrap_or(i)
@@ -351,6 +386,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
                     if let Some(src_slot) = transition_sources.get_mut(i) {
                         *src_slot = last_same_idx;
                     }
+                    record_inheritance_warning(i, last_same_idx, v.tag_span);
                 }
             }
         }
@@ -492,6 +528,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         serialize_wire_ty,
         serialize_target_is_wire,
         serialize_mode: input.serialize_mode.clone(),
+        legacy_warnings,
     })
 }
 

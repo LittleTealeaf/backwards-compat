@@ -327,6 +327,10 @@ where
         1: &'a str,
         2: Self,
     ))]
+    #[allow(
+        deprecated,
+        reason = "tests deprecated separate-row duplicate-type inheritance"
+    )]
     #[serde(borrow)]
     tag_str: &'a str,
 
@@ -400,6 +404,10 @@ struct FixedFrame<const N: usize> {
         #[migrate(try_with = fixed_bytes_from_vec::<N>)] 1: Vec<u8>,
         #[serialize(with = serialize_fixed_bytes_v2::<N>)] #[migrate(try_with = fixed_bytes_from_vec::<N>)] #[current] 2: Vec<u8>,
     ))]
+    #[allow(
+        deprecated,
+        reason = "tests deprecated separate-row duplicate-type inheritance"
+    )]
     bytes: [u8; N],
 }
 

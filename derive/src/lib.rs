@@ -243,8 +243,10 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 /// - **`tag: Type`**: Sequential chain step (e.g. `1: ModelV1, 2: ModelV2, 3: Self`). Integer tags
 ///   (`1`) and string tags (`"1"`) are matched strictly as native types.
 /// - **`tag1 | tag2: Type`**: Inline tag aliases mapping multiple homogeneous wire tags (e.g.
-///   `1 | 10: ModelV1` or `"1" | "v1": ModelV1`) to the same type and migration path. The first tag
-///   is canonical for `#[current]` / `#[serialize]`.
+///   `1 | 10: ModelV1`, `"1" | "v1": ModelV1`, or `_ | 1: ModelV1`) to the same type and migration
+///   path. Combining versions that share a wire type and migration path on one row with `|` is
+///   best practice and merges identical deserialization match arms in generated code. The first
+///   non-`_` tag is canonical for `#[current]` / `#[serialize]`.
 /// - **`external`**: Uses externally tagged enum representation (`{ "1": ... }` in JSON, or
 ///   compact variant indices in positional binary formats like `bincode`, `postcard`, `bitcode`).
 ///   Mutually exclusive with `tag = ...`, `content = ...`, and `_`.
@@ -252,8 +254,10 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 ///   field is absent. Multiple `_` entries are supported and tried in declaration order (`#[serde(untagged)]`).
 /// - **`tag: Type => target_tag` / `tag: Type => TargetType` / `tag: Type => Self`**: Custom DAG
 ///   transition jumping directly to another declared version by tag, by a matching declared type
-///   (or the domain type itself), or directly to `Self`. Duplicate entries sharing a type
-///   automatically inherit its explicit `=>` transition regardless of declaration order.
+///   (or the domain type itself), or directly to `Self`. Explicit `=>` transitions also support
+///   back-and-forth type reuse (e.g. `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`). Implicit
+///   duplicate-type transition inheritance across separate rows is deprecated in 4.x and will be
+///   removed in 5.0; prefer `|`-combined rows or explicit `=>` transitions.
 /// - **`#[current]`**: Explicitly designates the active current schema version (required only when
 ///   it is not the last primary entry in `versions`).
 /// - **`#[migrate(from)]` / `#[migrate(try_from)]` / `#[migrate(with = fn_path)]` / `#[migrate(try_with = fn_path)]`**:
