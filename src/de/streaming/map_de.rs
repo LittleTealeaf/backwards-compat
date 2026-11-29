@@ -44,6 +44,23 @@ impl<'de, M> RemainingMapDeserializer<'de, ChainedMapAccess<'de, FlatMapAccess<M
     }
 }
 
+#[cold]
+#[inline(never)]
+fn unexpected_map<E: de::Error>(exp: &dyn de::Expected) -> E {
+    de::Error::invalid_type(Unexpected::Map, exp)
+}
+
+#[cold]
+#[inline(never)]
+fn deserialize_buffered_content<'de, S, E>(content: Content<'de>, seed: S) -> Result<S::Value, E>
+where
+    S: DeserializeSeed<'de>,
+    E: de::Error,
+{
+    seed.deserialize(ContentDeserializer::<de::value::Error>::new(content))
+        .map_err(de::Error::custom)
+}
+
 impl<'de, M> Deserializer<'de> for RemainingMapDeserializer<'de, M>
 where
     M: MapAccess<'de>,
@@ -58,148 +75,130 @@ where
         visitor.visit_map(self.map)
     }
 
-    #[inline]
     fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_i8<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_i16<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_i32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_i64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_i128<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_u8<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_u16<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_u32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_u64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_u128<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_f32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_f64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_str<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_string<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_bytes<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_byte_buf<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
     #[inline]
@@ -216,7 +215,7 @@ where
         V: Visitor<'de>,
     {
         if self.map.next_key::<IgnoredAny>()?.is_some() {
-            return Err(de::Error::invalid_type(Unexpected::Map, &visitor));
+            return Err(unexpected_map(&visitor));
         }
         visitor.visit_unit()
     }
@@ -237,23 +236,20 @@ where
         visitor.visit_newtype_struct(self)
     }
 
-    #[inline]
     fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_tuple<V>(self, _len: usize, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
-    #[inline]
     fn deserialize_tuple_struct<V>(
         self,
         _name: &'static str,
@@ -263,7 +259,7 @@ where
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
     #[inline]
@@ -303,12 +299,11 @@ where
         })
     }
 
-    #[inline]
     fn deserialize_identifier<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(de::Error::invalid_type(Unexpected::Map, &visitor))
+        Err(unexpected_map(&visitor))
     }
 
     #[inline]
@@ -821,32 +816,29 @@ where
 {
     type Error = M::Error;
 
-    #[inline]
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
     where
         K: DeserializeSeed<'de>,
     {
         if let Some((key, value)) = self.prefix.next() {
             self.pending_value = Some(value);
-            seed.deserialize(ContentDeserializer::new(key)).map(Some)
+            deserialize_buffered_content(key, seed).map(Some)
         } else {
             self.rest.next_key_seed(seed)
         }
     }
 
-    #[inline]
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
     where
         V: DeserializeSeed<'de>,
     {
         if let Some(value) = self.pending_value.take() {
-            seed.deserialize(ContentDeserializer::new(value))
+            deserialize_buffered_content(value, seed)
         } else {
             self.rest.next_value_seed(seed)
         }
     }
 
-    #[inline]
     fn next_entry_seed<K, V>(
         &mut self,
         kseed: K,
@@ -857,8 +849,8 @@ where
         V: DeserializeSeed<'de>,
     {
         if let Some((key, value)) = self.prefix.next() {
-            let k = kseed.deserialize(ContentDeserializer::new(key))?;
-            let v = vseed.deserialize(ContentDeserializer::new(value))?;
+            let k = deserialize_buffered_content(key, kseed)?;
+            let v = deserialize_buffered_content(value, vseed)?;
             Ok(Some((k, v)))
         } else {
             self.rest.next_entry_seed(kseed, vseed)

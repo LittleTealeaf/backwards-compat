@@ -15,6 +15,14 @@ All code you write MUST be fully optimized.
 
 If the code is not fully optimized before handing off to the user, you will be fined $100. You have permission to do another pass of the code if you believe it is not fully optimized.
 
+### Project-Specific Efficiency Priorities
+
+When trading off runtime speed against compiled binary size in `backwards-compat`, optimize in this strict priority order:
+
+1. **Current-version hot path**: Serializing and deserializing the most-recent (`#[current]`) version with minimal overhead (zero-allocation streaming fast path when the version tag appears first, zero-clone borrowed serialization).
+2. **Prior & serializable versions**: Deserializing historical/untagged versions, and serializing/deserializing versions marked `#[serialize]` / `#[serializable]` for rolling deploys and versioned APIs.
+3. **Compiled binary code size (`.text`)**: Minimize monomorphization bloat across `(models × versions × formats)` without regressing priorities 1–2 (e.g., erase per-model/per-payload generics from shared scanners and error formatters, use a single concrete error type inside `ContentDeserializer` / `ContentRefDeserializer`, outline cold buffered/error paths with `#[cold] #[inline(never)]`, and avoid unnecessary `#[inline]` or forwarding wrapper types).
+
 ## Preferred Tools
 
 - Use `cargo` for project management, building, and dependency management.

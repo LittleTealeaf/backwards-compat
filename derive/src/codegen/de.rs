@@ -276,10 +276,8 @@ fn emit_tagged_arm_trait(
                 where
                     __M: ::serde::de::MapAccess<'__de>,
                 {
-                    let __val = ::backwards_compat::__private::read_adjacent_content::<__M, #de_ty>(
-                        __map,
-                        __content_field,
-                    )?;
+                    ::backwards_compat::__private::seek_adjacent_content(__map, __content_field)?;
+                    let __val = ::serde::de::MapAccess::next_value::<#de_ty>(__map)?;
                     #conv_stmts
                     ::core::result::Result::Ok(__val)
                 }
@@ -397,6 +395,7 @@ struct VisitorContext<'a> {
     tagged_arms: &'a [TaggedArm<'a>],
     untagged_arms: &'a [UntaggedArm<'a>],
     supported_str_items: &'a [TokenStream],
+    supported_joined: Option<&'a str>,
     current_int: u64,
     has_disabled_init: &'a TokenStream,
     track_migrated: bool,
@@ -407,10 +406,21 @@ fn emit_unknown_version_expr(
     tag_expr: &TokenStream,
     current_int: u64,
     supported_str_items: &[TokenStream],
+    supported_joined: Option<&str>,
     has_disabled_init: &TokenStream,
 ) -> TokenStream {
-    match version_mode {
-        VersionMode::Int => quote! {
+    match (version_mode, supported_joined) {
+        (VersionMode::Int, Some(joined)) => quote! {
+            ::core::result::Result::Err(
+                ::backwards_compat::__private::unknown_int_version_error_joined(
+                    #tag_expr,
+                    #current_int,
+                    #joined,
+                    false,
+                ),
+            )
+        },
+        (VersionMode::Int, None) => quote! {
             let __supported: &[&str] = &[#(#supported_str_items,)*];
             #has_disabled_init
             ::core::result::Result::Err(
@@ -422,7 +432,16 @@ fn emit_unknown_version_expr(
                 ),
             )
         },
-        VersionMode::Str => quote! {
+        (VersionMode::Str, Some(joined)) => quote! {
+            ::core::result::Result::Err(
+                ::backwards_compat::__private::unknown_str_version_error_joined(
+                    #tag_expr,
+                    #joined,
+                    false,
+                ),
+            )
+        },
+        (VersionMode::Str, None) => quote! {
             let __supported: &[&str] = &[#(#supported_str_items,)*];
             #has_disabled_init
             ::core::result::Result::Err(
@@ -552,8 +571,30 @@ fn emit_external_visitor_body(
         })
         .collect();
 
-    let str_fallback = match version_mode {
-        VersionMode::Int => quote! {
+    let str_fallback = match (version_mode, ctx.supported_joined) {
+        (VersionMode::Int, Some(joined)) => quote! {
+            _ => {
+                if let ::core::result::Result::Ok(__n) = __v.parse::<u64>() {
+                    ::core::result::Result::Err(
+                        ::backwards_compat::__private::unknown_int_version_error_joined(
+                            __n,
+                            #current_int,
+                            #joined,
+                            false,
+                        ),
+                    )
+                } else {
+                    ::core::result::Result::Err(
+                        ::backwards_compat::__private::unknown_str_version_error_joined(
+                            __v,
+                            #joined,
+                            false,
+                        ),
+                    )
+                }
+            }
+        },
+        (VersionMode::Int, None) => quote! {
             _ => {
                 let __supported: &[&str] = &[#(#supported_str_items,)*];
                 #has_disabled_init
@@ -577,7 +618,18 @@ fn emit_external_visitor_body(
                 }
             }
         },
-        VersionMode::Str => quote! {
+        (VersionMode::Str, Some(joined)) => quote! {
+            _ => {
+                ::core::result::Result::Err(
+                    ::backwards_compat::__private::unknown_str_version_error_joined(
+                        __v,
+                        #joined,
+                        false,
+                    ),
+                )
+            }
+        },
+        (VersionMode::Str, None) => quote! {
             _ => {
                 let __supported: &[&str] = &[#(#supported_str_items,)*];
                 #has_disabled_init
@@ -699,6 +751,7 @@ fn emit_visitor_body(
         &quote!(__tag),
         current_int,
         supported_str_items,
+        ctx.supported_joined,
         has_disabled_init,
     );
     let unknown_version_arm = quote! {
@@ -788,10 +841,8 @@ fn emit_visitor_body(
                         quote! {
                             #cfg_tokens
                             #(#pats)|* => {
-                                let __val = ::backwards_compat::__private::read_adjacent_content::<__M, #de_ty>(
-                                    __map,
-                                    #content_field,
-                                )?;
+                                ::backwards_compat::__private::seek_adjacent_content(__map, #content_field)?;
+                                let __val = ::serde::de::MapAccess::next_value::<#de_ty>(__map)?;
                                 #conv
                                 #wrap
                             }
@@ -842,8 +893,11 @@ fn emit_visitor_body(
         quote! {
             |__content| {
                 <Self as ::backwards_compat::__private::UntaggedSingleDispatch<'__de>>::dispatch_de(
-                    ::backwards_compat::__private::ContentDeserializer::new(__content),
+                    ::backwards_compat::__private::ContentDeserializer::<
+                        ::backwards_compat::__private::ContentError,
+                    >::new(__content),
                 )
+                .map_err(::serde::de::Error::custom)
             }
         }
     } else {
@@ -1092,9 +1146,9 @@ fn emit_visitor_body(
                         let de_ty = &arm.de_ty;
                         let conv = &arm.conv_stmts;
                         let deserializer_expr = if is_last_unconditional {
-                            quote!(::backwards_compat::__private::ContentDeserializer::<__E>::new(__content))
+                            quote!(::backwards_compat::__private::ContentDeserializer::<::backwards_compat::__private::ContentError>::new(__content))
                         } else {
-                            quote!(::backwards_compat::__private::ContentRefDeserializer::<__E>::new(&__content))
+                            quote!(::backwards_compat::__private::ContentRefDeserializer::<::backwards_compat::__private::ContentError>::new(&__content))
                         };
                         quote! {
                             #cfg_tokens
@@ -1111,8 +1165,9 @@ fn emit_visitor_body(
                             #cfg_tokens
                             if let ::core::option::Option::Some(__val) =
                                 <#target_ty as #arm_trait<'__de>>::__bc_try_untagged(
-                                    ::backwards_compat::__private::ContentRefDeserializer::<__E>::new(&__content),
-                                )?
+                                    ::backwards_compat::__private::ContentRefDeserializer::<::backwards_compat::__private::ContentError>::new(&__content),
+                                )
+                                .map_err(::serde::de::Error::custom)?
                             {
                                 return #wrap;
                             }
@@ -1198,6 +1253,7 @@ pub fn generate_deserialize_core(
 
     let mut tagged_arms = Vec::new();
     let mut supported_str_items = Vec::new();
+    let mut supported_str_raw = Vec::new();
     let mut disabled_checks = Vec::new();
     let mut has_any_gated_tagged = false;
     let mut helper_defs_list = Vec::new();
@@ -1276,6 +1332,7 @@ pub fn generate_deserialize_core(
 
         let disp = tag_display_str(&v.tag);
         supported_str_items.push(quote! { #cfg_tokens #disp });
+        supported_str_raw.push(disp);
 
         if let Some(ref pred) = path.cfg {
             has_any_gated_tagged = true;
@@ -1319,6 +1376,7 @@ pub fn generate_deserialize_core(
 
         let disp = tag_display_str(&input.current_version);
         supported_str_items.push(quote!(#disp));
+        supported_str_raw.push(disp);
     }
 
     let untagged_entries: Vec<_> = input
@@ -1406,6 +1464,8 @@ pub fn generate_deserialize_core(
     let base_where_clause = non_empty_where_clause(base_wc);
     let untagged_where_clause = non_empty_where_clause(untagged_wc);
 
+    let supported_joined_owned = (!has_any_gated_tagged).then(|| supported_str_raw.join(", "));
+
     let visitor_ctx = VisitorContext {
         input,
         version_mode,
@@ -1415,6 +1475,7 @@ pub fn generate_deserialize_core(
         tagged_arms: &tagged_arms,
         untagged_arms: &untagged_arms,
         supported_str_items: &supported_str_items,
+        supported_joined: supported_joined_owned.as_deref(),
         current_int,
         has_disabled_init: &has_disabled_init,
         track_migrated,
