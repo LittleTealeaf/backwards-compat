@@ -23,11 +23,24 @@ When trading off runtime speed against compiled binary size in `backwards-compat
 2. **Prior & serializable versions**: Deserializing historical/untagged versions, and serializing/deserializing versions marked `#[serialize]` / `#[serializable]` for rolling deploys and versioned APIs.
 3. **Compiled binary code size (`.text`)**: Minimize monomorphization bloat across `(models × versions × formats)` without regressing priorities 1–2 (e.g., erase per-model/per-payload generics from shared scanners and error formatters, use a single concrete error type inside `ContentDeserializer` / `ContentRefDeserializer`, outline cold buffered/error paths with `#[cold] #[inline(never)]`, and avoid unnecessary `#[inline]` or forwarding wrapper types).
 
-### Feature Showcase Example & Binary Size Tracking
+### Standardized Feature Examples, Binary Size Tracking, & Benchmarks
 
-- `examples/full_features.rs` is the canonical feature showcase and CI release binary-size canary for `backwards-compat`.
-- Whenever any new feature, macro parameter/attribute, tagging strategy, migration mode, trait/method, or Cargo feature is added to `backwards-compat`, `examples/full_features.rs` **MUST** be updated to exercise it at runtime (routing inputs and outputs through `core::hint::black_box` so release builds do not dead-code-eliminate the generated code).
-- Before finishing changes, verify that `examples/full_features.rs` builds cleanly under both default features (`cargo check --workspace --all-targets`) and all features (`cargo build --release --example full_features --all-features`), and passes `cargo run --example full_features --all-features`.
+- `examples/` contains a standardized set of focused feature examples alongside `examples/full_features.rs` (the all-in-one showcase and multi-format canary):
+  - `baseline_serde`: plain `serde` + `serde_json` control floor (canonical 5-field `Config` shape)
+  - `internal_tagging`: internal tagging (`tag = "version"`), sequential `From`, string tags, `|` aliases
+  - `adjacent_tagging`: adjacent tagging (`tag` + `content`), enums, tuple structs, unit structs
+  - `external_tagging`: external tagging (`external`) with a non-self-describing binary format (`postcard`)
+  - `untagged_fallback`: unversioned (`_`) fallbacks, multi-`_` probing, `1 | _: Self`
+  - `migrations_dag`: explicit DAG hops (`=>`), `try_from`, `with`/`try_with`, same-type `Self => Self`, `Migrated<T>`
+  - `field_versioning`: standalone, combined container+field, and enum-variant field-level versioning
+  - `rolling_deploys`: `#[serialize(...)]`, `#[serializable(...)]` (`as_version`), `via = Proxy`, one-way toggles
+  - `schemars_schema`: optional `schemars` JSON Schema generation (`required-features = ["schemars"]`)
+  - `full_features`: all features combined plus multi-format monomorphization
+- `benches/serde_bench/` (one module per feature axis under a single `serde_bench` binary) mirrors the runtime axes of this matrix (`baseline/json`, `internal/json`, `adjacent/json`, `external/postcard`, `untagged/json`, `migrations/json`, `field_versioning/json`, `rolling_deploys/json`, and `formats`) using the same canonical 5-field `Config` shape so binary-size and runtime overhead can be compared apples-to-apples against `baseline_serde`.
+- Whenever any new feature, macro parameter/attribute, tagging strategy, migration mode, trait/method, or Cargo feature is added to `backwards-compat`:
+  - Update **both** `examples/full_features.rs` and the matching focused example (or add a new focused example if it introduces a new orthogonal codegen axis), routing inputs and outputs through `core::hint::black_box` so release builds do not dead-code-eliminate generated code.
+  - If the feature affects a runtime serialization/deserialization path, add or update the corresponding module in `benches/serde_bench/`.
+- Before finishing changes, verify that all examples and benchmarks build cleanly under default features (`cargo check --workspace --all-targets`) and all features (`cargo build --release --examples --all-features`), and that the modified examples run cleanly (`cargo run --example <name> --all-features`).
 
 ## Preferred Tools
 
@@ -220,7 +233,7 @@ pub fn calculate_total(items: &[Item], tax_rate: f64) -> Result<f64, Calculation
 - [ ] No compiler warnings (`cargo build`)
 - [ ] Clippy passes (`cargo clippy -- -D warnings`)
 - [ ] Code is formatted (`cargo fmt --check`)
-- [ ] If new features were added, `examples/full_features.rs` is updated and passes (`cargo run --example full_features --all-features`)
+- [ ] If new features were added, `examples/full_features.rs`, the relevant focused example, and (if runtime-relevant) `benches/serde_bench/` are updated and verified (`cargo build --release --examples --all-features` and `cargo run --example <name> --all-features`)
 - [ ] If the project creates a Python package and Rust code is touched, rebuild the Python package (`source .venv/bin/activate && maturin develop --release --features python`)
 - [ ] If the project creates a WASM package and Rust code is touched, rebuild the WASM package (`wasm-pack build --target web --out-dir web/pkg`)
 - [ ] All public items have doc comments

@@ -893,7 +893,7 @@ impl From<SharedV1> for SharedV2 {
 
 #[backwards_compat(
     versions(
-        1: SharedV1 => SharedV2,
+        1: SharedV1 => 2,
         2: SharedV2,
         3: SharedV2,
         4: Self,
@@ -1400,4 +1400,256 @@ fn test_merged_arms_runtime_source_version_all_taggings() {
     assert_eq!(m_cur.value, MergedExternalInt { value: 99 });
     assert_eq!(m_cur.source_version, Some(4));
     assert!(!m_cur.was_migrated());
+}
+
+// =========================================================================
+// 10. Same-type #[migrate(with = ...)] / #[migrate(try_with = ...)] chains
+// =========================================================================
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("invalid value {0}: must be in 1..=1000")]
+pub struct SameTypeRangeError(i32);
+
+const fn same_type_v1_to_v2(mut v: SameTypeSeqChain) -> SameTypeSeqChain {
+    v.val *= 10;
+    v
+}
+
+const fn same_type_v2_to_v3(mut v: SameTypeSeqChain) -> Result<SameTypeSeqChain, SameTypeRangeError> {
+    if v.val <= 0 || v.val > 1000 {
+        return Err(SameTypeRangeError(v.val));
+    }
+    v.val += 5;
+    Ok(v)
+}
+
+#[backwards_compat(
+    versions(
+        #[migrate(with = same_type_v1_to_v2)]
+        1: Self,
+        #[migrate(try_with = same_type_v2_to_v3)]
+        2: Self,
+        #[current]
+        3: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameTypeSeqChain {
+    pub val: i32,
+}
+
+#[test]
+fn test_same_type_sequential_self_chain() {
+    use backwards_compat::Migrated;
+
+    // v1 runs step 1 (* 10) then step 2 (+ 5): (2 * 10) + 5 = 25
+    let m1: Migrated<SameTypeSeqChain> = serde_json::from_str(r#"{"version":1,"val":2}"#).unwrap();
+    assert_eq!(m1.value, SameTypeSeqChain { val: 25 });
+    assert_eq!(m1.source_version, Some(1));
+    assert!(m1.was_migrated());
+
+    // v2 runs only step 2 (+ 5): 2 + 5 = 7
+    let m2: Migrated<SameTypeSeqChain> = serde_json::from_str(r#"{"version":2,"val":2}"#).unwrap();
+    assert_eq!(m2.value, SameTypeSeqChain { val: 7 });
+    assert_eq!(m2.source_version, Some(2));
+    assert!(m2.was_migrated());
+
+    // v3 runs neither step (even out-of-range values pass untouched)
+    let m3: Migrated<SameTypeSeqChain> = serde_json::from_str(r#"{"version":3,"val":5000}"#).unwrap();
+    assert_eq!(m3.value, SameTypeSeqChain { val: 5000 });
+    assert_eq!(m3.source_version, Some(3));
+    assert!(!m3.was_migrated());
+
+    // Serialization writes current version 3 without invoking migration steps
+    assert_eq!(
+        serde_json::to_string(&m1.value).unwrap(),
+        r#"{"version":3,"val":25}"#
+    );
+
+    // Fallible step 2 error propagates for v1 (200 * 10 = 2000 > 1000)
+    let err_v1 = serde_json::from_str::<SameTypeSeqChain>(r#"{"version":1,"val":200}"#).unwrap_err();
+    assert!(err_v1.to_string().contains("invalid value 2000"));
+
+    // Fallible step 2 error propagates for v2 (0 <= 0)
+    let err_v2 = serde_json::from_str::<SameTypeSeqChain>(r#"{"version":2,"val":0}"#).unwrap_err();
+    assert!(err_v2.to_string().contains("invalid value 0"));
+}
+
+fn dag_step_jump(mut v: SameTypeDag) -> SameTypeDag {
+    v.trace.push("0->3".to_owned());
+    v
+}
+
+fn dag_step_1(mut v: SameTypeDag) -> SameTypeDag {
+    v.trace.push("1->2".to_owned());
+    v
+}
+
+fn dag_step_2(mut v: SameTypeDag) -> SameTypeDag {
+    v.trace.push("2->3".to_owned());
+    v
+}
+
+fn dag_step_3(mut v: SameTypeDag) -> SameTypeDag {
+    v.trace.push("3->Self".to_owned());
+    v
+}
+
+#[backwards_compat(
+    versions(
+        #[migrate(with = dag_step_jump)]
+        0: Self => 3,
+        #[migrate(with = dag_step_1)]
+        1: Self => 2,
+        #[migrate(with = dag_step_2)]
+        2: Self => 3,
+        #[migrate(with = dag_step_3)]
+        3: Self => Self,
+        #[current]
+        4: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameTypeDag {
+    pub trace: Vec<String>,
+}
+
+#[test]
+fn test_same_type_explicit_tag_and_self_targets() {
+    let from_v0: SameTypeDag = serde_json::from_str(r#"{"version":0,"trace":[]}"#).unwrap();
+    assert_eq!(from_v0.trace, vec!["0->3", "3->Self"]);
+
+    let from_v1: SameTypeDag = serde_json::from_str(r#"{"version":1,"trace":[]}"#).unwrap();
+    assert_eq!(from_v1.trace, vec!["1->2", "2->3", "3->Self"]);
+
+    let from_v2: SameTypeDag = serde_json::from_str(r#"{"version":2,"trace":[]}"#).unwrap();
+    assert_eq!(from_v2.trace, vec!["2->3", "3->Self"]);
+
+    let from_v3: SameTypeDag = serde_json::from_str(r#"{"version":3,"trace":[]}"#).unwrap();
+    assert_eq!(from_v3.trace, vec!["3->Self"]);
+
+    let from_v4: SameTypeDag = serde_json::from_str(r#"{"version":4,"trace":[]}"#).unwrap();
+    assert_eq!(from_v4.trace, Vec::<String>::new());
+
+    assert_eq!(
+        serde_json::to_string(&from_v4).unwrap(),
+        r#"{"version":4,"trace":[]}"#
+    );
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct SameTypeWireV1 {
+    pub raw: i32,
+}
+
+const fn fix_wire_v1(mut w: SameTypeWireV1) -> SameTypeWireV1 {
+    w.raw *= 10;
+    w
+}
+
+#[backwards_compat(
+    versions(
+        #[migrate(with = fix_wire_v1)]
+        1: SameTypeWireV1 => 2,
+        2: SameTypeWireV1 => Self,
+        #[current]
+        3: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameTypeWireTarget {
+    pub value: i32,
+}
+
+impl From<SameTypeWireV1> for SameTypeWireTarget {
+    fn from(w: SameTypeWireV1) -> Self {
+        Self { value: w.raw + 1 }
+    }
+}
+
+#[test]
+fn test_same_type_intermediate_wire_type() {
+    // v1 runs fix_wire_v1 (3 * 10 = 30), then From<SameTypeWireV1> (30 + 1 = 31)
+    let from_v1: SameTypeWireTarget = serde_json::from_str(r#"{"version":1,"raw":3}"#).unwrap();
+    assert_eq!(from_v1, SameTypeWireTarget { value: 31 });
+
+    // v2 skips fix_wire_v1, running only From<SameTypeWireV1> (3 + 1 = 4)
+    let from_v2: SameTypeWireTarget = serde_json::from_str(r#"{"version":2,"raw":3}"#).unwrap();
+    assert_eq!(from_v2, SameTypeWireTarget { value: 4 });
+
+    // v3 deserializes directly as Self
+    let from_v3: SameTypeWireTarget = serde_json::from_str(r#"{"version":3,"value":3}"#).unwrap();
+    assert_eq!(from_v3, SameTypeWireTarget { value: 3 });
+}
+
+const fn bump_pipe_count(mut v: SameTypePipeAlias) -> SameTypePipeAlias {
+    v.count += 1;
+    v
+}
+
+#[backwards_compat(
+    versions(
+        #[migrate(with = bump_pipe_count)]
+        1 | 2: Self,
+        #[current]
+        3: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameTypePipeAlias {
+    pub count: i32,
+}
+
+#[test]
+fn test_same_type_pipe_alias_runs_once() {
+    use backwards_compat::Migrated;
+
+    let m1: Migrated<SameTypePipeAlias> = serde_json::from_str(r#"{"version":1,"count":10}"#).unwrap();
+    assert_eq!(m1.value, SameTypePipeAlias { count: 11 });
+    assert_eq!(m1.source_version, Some(1));
+    assert!(m1.was_migrated());
+
+    let m2: Migrated<SameTypePipeAlias> = serde_json::from_str(r#"{"version":2,"count":10}"#).unwrap();
+    assert_eq!(m2.value, SameTypePipeAlias { count: 11 });
+    assert_eq!(m2.source_version, Some(2));
+    assert!(m2.was_migrated());
+
+    let m3: Migrated<SameTypePipeAlias> = serde_json::from_str(r#"{"version":3,"count":10}"#).unwrap();
+    assert_eq!(m3.value, SameTypePipeAlias { count: 10 });
+    assert_eq!(m3.source_version, Some(3));
+    assert!(!m3.was_migrated());
+}
+
+const fn bare_prefix_step_2(mut v: BareBeforeWith) -> BareBeforeWith {
+    v.val += 100;
+    v
+}
+
+#[backwards_compat(
+    versions(
+        1: Self,
+        #[migrate(with = bare_prefix_step_2)]
+        2: Self,
+        #[current]
+        3: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BareBeforeWith {
+    pub val: i32,
+}
+
+#[test]
+fn test_bare_same_type_row_before_with_row() {
+    // v1 falls through to v2 and runs bare_prefix_step_2
+    let from_v1: BareBeforeWith = serde_json::from_str(r#"{"version":1,"val":5}"#).unwrap();
+    assert_eq!(from_v1, BareBeforeWith { val: 105 });
+
+    // v2 runs bare_prefix_step_2
+    let from_v2: BareBeforeWith = serde_json::from_str(r#"{"version":2,"val":5}"#).unwrap();
+    assert_eq!(from_v2, BareBeforeWith { val: 105 });
+
+    // v3 is current and skips bare_prefix_step_2
+    let from_v3: BareBeforeWith = serde_json::from_str(r#"{"version":3,"val":5}"#).unwrap();
+    assert_eq!(from_v3, BareBeforeWith { val: 5 });
 }

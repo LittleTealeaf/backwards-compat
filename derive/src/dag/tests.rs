@@ -1033,8 +1033,8 @@ fn test_dag_bidirectional_duplicate_type_inheritance() {
 
 #[test]
 fn test_dag_explicit_type_multiple_rows_without_conflict() {
-    // Multiple implicit rows of same type
-    let plan1 = resolve_tokens(
+    // Multiple separate rows of the same type are strictly ambiguous for `=> Type`.
+    let err1 = resolve_tokens(
         quote::quote! {
             versions = [
                 1: V1 => V2,
@@ -1046,18 +1046,12 @@ fn test_dag_explicit_type_multiple_rows_without_conflict() {
         },
         parse_quote!(Target),
     )
-    .unwrap();
-    assert_eq!(
-        step_pairs(&plan1.paths[0]),
-        vec![
-            ("V1".into(), "V2".into()),
-            ("V2".into(), "V3".into()),
-            ("V3".into(), "Target".into()),
-        ]
-    );
+    .unwrap_err();
+    assert!(err1.to_string().contains("target type `V2` is ambiguous"));
+    assert!(err1.to_string().contains("`2`, `3`"));
 
-    // One explicit row + one implicit row of same type
-    let plan2 = resolve_tokens(
+    // One explicit row + one implicit row of the same type is also strictly ambiguous.
+    let err2 = resolve_tokens(
         quote::quote! {
             versions = [
                 1: V1 => V2,
@@ -1069,25 +1063,11 @@ fn test_dag_explicit_type_multiple_rows_without_conflict() {
         },
         parse_quote!(Target),
     )
-    .unwrap();
-    assert_eq!(
-        step_pairs(&plan2.paths[0]),
-        vec![
-            ("V1".into(), "V2".into()),
-            ("V2".into(), "V4".into()),
-            ("V4".into(), "Target".into()),
-        ]
-    );
-    assert_eq!(
-        step_pairs(&plan2.paths[1]),
-        vec![("V2".into(), "V4".into()), ("V4".into(), "Target".into())]
-    );
-    assert_eq!(
-        step_pairs(&plan2.paths[2]),
-        vec![("V2".into(), "V4".into()), ("V4".into(), "Target".into())]
-    );
+    .unwrap_err();
+    assert!(err2.to_string().contains("target type `V2` is ambiguous"));
+    assert!(err2.to_string().contains("`2`, `3`"));
 
-    // Pipe alias row
+    // Pipe alias row still resolves unambiguously (single row).
     let plan3 = resolve_tokens(
         quote::quote! {
             versions = [
@@ -1104,7 +1084,7 @@ fn test_dag_explicit_type_multiple_rows_without_conflict() {
         vec![("V1".into(), "V2".into()), ("V2".into(), "Target".into())]
     );
 
-    // Untagged row shares type with tagged row
+    // Untagged row shares type with a single tagged row -> unambiguous.
     let plan4 = resolve_tokens(
         quote::quote! {
             versions = [
@@ -1731,4 +1711,266 @@ fn test_dag_explicit_back_and_forth_type_migrations() {
         vec![("TypeB".into(), "Target".into())]
     );
     assert!(plan3.paths[2].steps.is_empty());
+}
+
+fn step_with_fns(path: &ResolvedPath) -> Vec<(Option<String>, bool)> {
+    path.steps
+        .iter()
+        .map(|s| {
+            (
+                s.with_fn.as_ref().map(|f| f.to_token_stream().to_string()),
+                s.fallible,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn test_dag_same_type_self_sequential_chain() {
+    let plan = resolve_tokens(
+        quote::quote! {
+            versions = [
+                #[migrate(with = f1)] 1: Self,
+                #[migrate(try_with = f2)] 2: Self,
+                #[current] 3: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+
+    assert!(plan.legacy_warnings.is_empty());
+    assert_eq!(plan.paths.len(), 3);
+
+    assert_eq!(
+        step_pairs(&plan.paths[0]),
+        vec![
+            ("Target".into(), "Target".into()),
+            ("Target".into(), "Target".into()),
+        ]
+    );
+    assert_eq!(
+        step_with_fns(&plan.paths[0]),
+        vec![(Some("f1".into()), false), (Some("f2".into()), true)]
+    );
+
+    assert_eq!(
+        step_pairs(&plan.paths[1]),
+        vec![("Target".into(), "Target".into())]
+    );
+    assert_eq!(step_with_fns(&plan.paths[1]), vec![(Some("f2".into()), true)]);
+
+    assert!(plan.paths[2].steps.is_empty());
+}
+
+#[test]
+fn test_dag_same_type_explicit_tag_and_direct_self() {
+    // Explicit `=> tag` same-type chain
+    let plan_tag = resolve_tokens(
+        quote::quote! {
+            versions = [
+                #[migrate(with = f1)] 1: Self => 2,
+                #[migrate(with = f2)] 2: Self => 3,
+                #[current] 3: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+
+    assert!(plan_tag.legacy_warnings.is_empty());
+    assert_eq!(
+        step_pairs(&plan_tag.paths[0]),
+        vec![
+            ("Target".into(), "Target".into()),
+            ("Target".into(), "Target".into()),
+        ]
+    );
+    assert_eq!(
+        step_with_fns(&plan_tag.paths[0]),
+        vec![(Some("f1".into()), false), (Some("f2".into()), false)]
+    );
+    assert_eq!(
+        step_with_fns(&plan_tag.paths[1]),
+        vec![(Some("f2".into()), false)]
+    );
+    assert!(plan_tag.paths[2].steps.is_empty());
+
+    // Direct `#[migrate(with = f1)] 1: Self => Self, #[current] 2: Self`
+    let plan_direct = resolve_tokens(
+        quote::quote! {
+            versions = [
+                #[migrate(with = f1)] 1: Self => Self,
+                #[current] 2: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+
+    assert!(plan_direct.legacy_warnings.is_empty());
+    assert_eq!(
+        step_pairs(&plan_direct.paths[0]),
+        vec![("Target".into(), "Target".into())]
+    );
+    assert_eq!(
+        step_with_fns(&plan_direct.paths[0]),
+        vec![(Some("f1".into()), false)]
+    );
+    assert!(plan_direct.paths[1].steps.is_empty());
+}
+
+#[test]
+fn test_dag_same_type_intermediate_v1_chain() {
+    let plan = resolve_tokens(
+        quote::quote! {
+            versions = [
+                #[migrate(with = normalize_v1)] 1: V1,
+                2: V1,
+                3: V2,
+                #[current] 4: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+
+    assert!(plan.legacy_warnings.is_empty());
+    assert_eq!(
+        step_pairs(&plan.paths[0]),
+        vec![
+            ("V1".into(), "V1".into()),
+            ("V1".into(), "V2".into()),
+            ("V2".into(), "Target".into()),
+        ]
+    );
+    assert_eq!(
+        step_with_fns(&plan.paths[0]),
+        vec![(Some("normalize_v1".into()), false), (None, false), (None, false),]
+    );
+    assert_eq!(
+        step_pairs(&plan.paths[1]),
+        vec![("V1".into(), "V2".into()), ("V2".into(), "Target".into())]
+    );
+    assert_eq!(step_pairs(&plan.paths[2]), vec![("V2".into(), "Target".into())]);
+    assert!(plan.paths[3].steps.is_empty());
+}
+
+#[test]
+fn test_dag_same_type_pipe_alias_runs_once() {
+    let plan = resolve_tokens(
+        quote::quote! {
+            versions = [
+                #[migrate(with = f1)] 1 | 2: Self,
+                #[current] 3: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+
+    assert!(plan.legacy_warnings.is_empty());
+    assert_eq!(plan.paths.len(), 3);
+    for idx in [0, 1] {
+        assert_eq!(
+            step_pairs(&plan.paths[idx]),
+            vec![("Target".into(), "Target".into())]
+        );
+        assert_eq!(step_with_fns(&plan.paths[idx]), vec![(Some("f1".into()), false)]);
+    }
+    assert!(plan.paths[2].steps.is_empty());
+}
+
+#[test]
+fn test_dag_bare_same_type_row_does_not_skip_intermediate_with_fn() {
+    let plan = resolve_tokens(
+        quote::quote! {
+            versions = [
+                1: Self,
+                #[migrate(with = f2)] 2: Self,
+                #[current] 3: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+
+    assert!(plan.legacy_warnings.is_empty());
+    assert_eq!(
+        step_pairs(&plan.paths[0]),
+        vec![("Target".into(), "Target".into())]
+    );
+    assert_eq!(step_with_fns(&plan.paths[0]), vec![(Some("f2".into()), false)]);
+    assert_eq!(
+        step_pairs(&plan.paths[1]),
+        vec![("Target".into(), "Target".into())]
+    );
+    assert_eq!(step_with_fns(&plan.paths[1]), vec![(Some("f2".into()), false)]);
+    assert!(plan.paths[2].steps.is_empty());
+}
+
+#[test]
+fn test_dag_same_type_migration_validation_errors() {
+    // `#[migrate(from)]` on sequential same-type `Self` hop
+    let err_from = resolve_tokens(
+        quote::quote! {
+            versions = [
+                #[migrate(from)] 1: Self,
+                #[current] 2: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap_err();
+    assert!(err_from.to_string().contains(
+        "same-type migration on version `1` cannot use `#[migrate(from)]` or `#[migrate(try_from)]`"
+    ));
+
+    // `#[migrate(try_from)]` on explicit tag same-type `Self` hop
+    let err_try_from = resolve_tokens(
+        quote::quote! {
+            versions = [
+                #[migrate(try_from)] 1: Self => 2,
+                2: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap_err();
+    assert!(err_try_from.to_string().contains(
+        "same-type migration on version `1` cannot use `#[migrate(from)]` or `#[migrate(try_from)]`"
+    ));
+
+    // `#[migrate(with = f)]` on `#[current]` version with type `Self`
+    let err_current = resolve_tokens(
+        quote::quote! {
+            versions = [
+                1: V1,
+                #[migrate(with = f)] #[current] 2: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap_err();
+    assert!(
+        err_current
+            .to_string()
+            .contains("current version `2` has the same type as `Self` and cannot specify a migration")
+    );
+
+    // Strict `=> Type` ambiguity when multiple separate rows share `V2` even without explicit `=>`
+    let err_ambig = resolve_tokens(
+        quote::quote! {
+            versions = [
+                2: V1 => V2,
+                3: V2,
+                4: V2,
+                #[current] 5: Self,
+            ]
+        },
+        parse_quote!(Target),
+    )
+    .unwrap_err();
+    assert!(err_ambig.to_string().contains("target type `V2` is ambiguous"));
+    assert!(err_ambig.to_string().contains("`3`, `4`"));
 }

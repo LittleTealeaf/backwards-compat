@@ -97,9 +97,7 @@ enum NextTarget {
 /// 3. Matches the first concrete (non-untagged) entry per pipe-alias group with `cand.ty == *next_ty`:
 ///    - Rejects types that only appear on unversioned `_` entries or match no declared version.
 ///    - For unconditional sources, prefers unconditional candidates when present.
-///    - Disambiguates multiple matches only when all candidates share the same `#[cfg(...)]`
-///      signature and at most one defines an explicit `=>` transition (without conflicting with a
-///      separate `current_version` candidate); otherwise returns an ambiguity error.
+///    - Returns an ambiguity error whenever more than one candidate row matches.
 fn resolve_type_target(
     input: &BackwardsCompatInput,
     v: &VersionEntry,
@@ -172,56 +170,18 @@ fn resolve_type_target(
         return Ok(NextTarget::VersionIndex(*idx));
     }
 
-    let format_ambiguity_err = |cands: &[(usize, &VersionEntry)]| {
-        let tags = cands
-            .iter()
-            .map(|(_, cand)| format!("`{}`", cand.tag))
-            .collect::<Vec<_>>()
-            .join(", ");
-        Error::new(
-            next_span,
-            format!(
-                "target type `{}` is ambiguous (matched by versions {tags}); specify a version tag with `=>` instead",
-                next_ty.to_token_stream()
-            ),
-        )
-    };
-
-    let cfg_sig =
-        |cand: &VersionEntry| combine_cfg_all(cand.cfgs.iter().map(|c| &c.tokens)).map(|t| t.to_string());
-    if let Some((_, first_cand)) = candidates.first() {
-        let first_cfg = cfg_sig(first_cand);
-        if candidates
-            .iter()
-            .skip(1)
-            .any(|(_, cand)| cfg_sig(cand) != first_cfg)
-        {
-            return Err(format_ambiguity_err(&candidates));
-        }
-    }
-
-    let explicit_candidates: Vec<(usize, &VersionEntry)> = candidates
+    let tags = candidates
         .iter()
-        .copied()
-        .filter(|(_, cand)| cand.explicit_next.is_some())
-        .collect();
-
-    match explicit_candidates.as_slice() {
-        [] => candidates
-            .last()
-            .map(|&(last_idx, _)| NextTarget::VersionIndex(last_idx))
-            .ok_or_else(|| format_ambiguity_err(&candidates)),
-        [(explicit_idx, _)] => {
-            if candidates
-                .iter()
-                .any(|(idx, cand)| *idx != *explicit_idx && cand.tag.matches(&input.current_version))
-            {
-                return Err(format_ambiguity_err(&candidates));
-            }
-            Ok(NextTarget::VersionIndex(*explicit_idx))
-        }
-        _ => Err(format_ambiguity_err(&candidates)),
-    }
+        .map(|(_, cand)| format!("`{}`", cand.tag))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(Error::new(
+        next_span,
+        format!(
+            "target type `{}` is ambiguous (matched by versions {tags}); specify a version tag with `=>` instead",
+            next_ty.to_token_stream()
+        ),
+    ))
 }
 
 pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
@@ -244,6 +204,33 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
     }
 
     let current_idx_opt = tag_to_first_idx.get(&input.current_version).copied();
+
+    // Group pipe-aliased entries (`1 | 2: Type`) under a shared row ID and precompute
+    // the first entry index of the next row in O(N) so sequential hops never step between
+    // sibling aliases on the same row.
+    let mut row_ids: Vec<usize> = Vec::with_capacity(n);
+    let mut current_row = 0usize;
+    for (idx, v) in input.versions.iter().enumerate() {
+        if idx > 0 && !v.is_alias {
+            current_row += 1;
+        }
+        row_ids.push(current_row);
+    }
+
+    let current_row_id = current_idx_opt.and_then(|idx| row_ids.get(idx).copied());
+    let is_on_current_row =
+        |idx: usize| current_row_id.is_some() && row_ids.get(idx).copied() == current_row_id;
+
+    let mut next_row_start: Vec<Option<usize>> = vec![None; n];
+    let mut next_start: Option<usize> = None;
+    for idx in (0..n).rev() {
+        if let Some(slot) = next_row_start.get_mut(idx) {
+            *slot = next_start;
+        }
+        if idx > 0 && row_ids.get(idx) != row_ids.get(idx - 1) {
+            next_start = Some(idx);
+        }
+    }
 
     // Determine the next step for each version
     let mut next_targets: Vec<NextTarget> = Vec::with_capacity(n);
@@ -290,10 +277,10 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
             }
         } else {
             // explicit_next is None
-            if v.tag.matches(&input.current_version) {
+            if is_on_current_row(i) || v.tag.matches(&input.current_version) {
                 next_targets.push(NextTarget::TerminalTarget);
-            } else if i < n - 1 {
-                next_targets.push(NextTarget::VersionIndex(i + 1));
+            } else if let Some(next_row_idx) = next_row_start.get(i).copied().flatten() {
+                next_targets.push(NextTarget::VersionIndex(next_row_idx));
             } else if let Some(target_idx) = current_idx_opt {
                 if target_idx == i {
                     next_targets.push(NextTarget::TerminalTarget);
@@ -325,16 +312,6 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
     }
 
     // LEGACY (deprecated): remove in 5.0
-    let mut row_ids: Vec<usize> = Vec::with_capacity(n);
-    let mut current_row = 0usize;
-    for (idx, v) in input.versions.iter().enumerate() {
-        if idx > 0 && !v.is_alias {
-            current_row += 1;
-        }
-        row_ids.push(current_row);
-    }
-
-    // LEGACY (deprecated): remove in 5.0
     let mut legacy_warnings: Vec<LegacyAttrWarning> = Vec::new();
     let mut last_warned_row: Option<usize> = None;
     let mut record_inheritance_warning = |i: usize, src_idx: usize, tag_span: proc_macro2::Span| {
@@ -353,15 +330,34 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         }
     };
 
+    // Guard against legacy duplicate-type inheritance jumping over an intermediate row of the
+    // same type that defines a `with`/`try_with` migration function.
+    let has_intermediate_with_fn = |from_idx: usize, to_idx: usize, ty: &Type, uncond_only: bool| {
+        let from_row = row_ids.get(from_idx).copied();
+        ((from_idx + 1)..to_idx).any(|mid| {
+            row_ids.get(mid).copied() != from_row
+                && input.versions.get(mid).is_some_and(|cand| {
+                    cand.ty == *ty && cand.with_fn.is_some() && (!uncond_only || cand.cfgs.is_empty())
+                })
+        })
+    };
+
     let mut transition_sources: Vec<usize> = (0..n).collect();
     for (i, v) in input.versions.iter().enumerate() {
-        if v.explicit_next.is_none() && !v.tag.matches(&input.current_version) {
-            let explicit_same_idx = if v.cfgs.is_empty() {
+        if v.explicit_next.is_none()
+            && !is_on_current_row(i)
+            && !v.tag.matches(&input.current_version)
+            && !v.has_migrate_attr
+            && v.with_fn.is_none()
+        {
+            let uncond_only = v.cfgs.is_empty();
+            let explicit_same_idx = if uncond_only {
                 last_explicit_uncond.get(&v.ty).copied()
             } else {
                 last_explicit_any.get(&v.ty).copied()
             };
             if let Some(src_idx) = explicit_same_idx
+                && !has_intermediate_with_fn(i, src_idx, &v.ty, uncond_only)
                 && let Some(target) = next_targets.get(src_idx).copied()
                 && target != NextTarget::VersionIndex(i)
                 && let Some(slot) = next_targets.get_mut(i)
@@ -371,13 +367,14 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
                     *src_slot = src_idx;
                 }
                 record_inheritance_warning(i, src_idx, v.tag_span);
-            } else {
-                let last_same_idx = if v.cfgs.is_empty() {
+            } else if explicit_same_idx.is_none() {
+                let last_same_idx = if uncond_only {
                     last_uncond.get(&v.ty).copied().unwrap_or(i)
                 } else {
                     last_any.get(&v.ty).copied().unwrap_or(i)
                 };
                 if last_same_idx > i
+                    && !has_intermediate_with_fn(i, last_same_idx, &v.ty, uncond_only)
                     && let Some(target) = next_targets.get(last_same_idx).copied()
                     && target != NextTarget::VersionIndex(i)
                     && let Some(slot) = next_targets.get_mut(i)
@@ -441,22 +438,44 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         while let Some(&target) = next_targets.get(curr_node) {
             match target {
                 NextTarget::TerminalTarget => {
+                    let transition_node = transition_sources.get(curr_node).copied().unwrap_or(curr_node);
+                    let transition_entry = input.versions.get(transition_node);
+                    let fallible = transition_entry.is_some_and(|node| node.fallible);
+                    let with_fn = transition_entry.and_then(|node| node.with_fn.clone());
+                    let has_migrate_attr = transition_entry.is_some_and(|node| node.has_migrate_attr);
                     if curr_ty != input.target_ty {
-                        let transition_node = transition_sources.get(curr_node).copied().unwrap_or(curr_node);
-                        let fallible = input
-                            .versions
-                            .get(transition_node)
-                            .is_some_and(|node| node.fallible);
-                        let with_fn = input
-                            .versions
-                            .get(transition_node)
-                            .and_then(|node| node.with_fn.clone());
                         steps.push(MigrationStep {
                             from_ty: curr_ty,
                             to_ty: input.target_ty.clone(),
                             fallible,
                             with_fn,
                         });
+                    } else if with_fn.is_some() || has_migrate_attr {
+                        let err_span = transition_entry.map_or(v.tag_span, |node| node.tag_span);
+                        let err_tag = transition_entry.map_or(&v.tag, |node| &node.tag);
+                        if is_on_current_row(curr_node) {
+                            return Err(Error::new(
+                                err_span,
+                                format!(
+                                    "current version `{err_tag}` has the same type as `Self` and cannot specify a migration"
+                                ),
+                            ));
+                        }
+                        if with_fn.is_some() {
+                            steps.push(MigrationStep {
+                                from_ty: curr_ty,
+                                to_ty: input.target_ty.clone(),
+                                fallible,
+                                with_fn,
+                            });
+                        } else {
+                            return Err(Error::new(
+                                err_span,
+                                format!(
+                                    "same-type migration on version `{err_tag}` cannot use `#[migrate(from)]` or `#[migrate(try_from)]`; use `#[migrate(with = ...)]` or `#[migrate(try_with = ...)]` instead"
+                                ),
+                            ));
+                        }
                     }
                     break;
                 }
@@ -477,22 +496,27 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
                         path_cfgs.extend(next_version.cfgs.iter().map(|c| &c.tokens));
                     }
                     let next_ty = next_version.ty.clone();
-                    if next_ty != curr_ty {
-                        let transition_node = transition_sources.get(curr_node).copied().unwrap_or(curr_node);
-                        let fallible = input
-                            .versions
-                            .get(transition_node)
-                            .is_some_and(|node| node.fallible);
-                        let with_fn = input
-                            .versions
-                            .get(transition_node)
-                            .and_then(|node| node.with_fn.clone());
+                    let transition_node = transition_sources.get(curr_node).copied().unwrap_or(curr_node);
+                    let transition_entry = input.versions.get(transition_node);
+                    let fallible = transition_entry.is_some_and(|node| node.fallible);
+                    let with_fn = transition_entry.and_then(|node| node.with_fn.clone());
+                    let has_migrate_attr = transition_entry.is_some_and(|node| node.has_migrate_attr);
+                    if next_ty != curr_ty || with_fn.is_some() {
                         steps.push(MigrationStep {
                             from_ty: curr_ty,
                             to_ty: next_ty.clone(),
                             fallible,
                             with_fn,
                         });
+                    } else if has_migrate_attr {
+                        let err_span = transition_entry.map_or(v.tag_span, |node| node.tag_span);
+                        let err_tag = transition_entry.map_or(&v.tag, |node| &node.tag);
+                        return Err(Error::new(
+                            err_span,
+                            format!(
+                                "same-type migration on version `{err_tag}` cannot use `#[migrate(from)]` or `#[migrate(try_from)]`; use `#[migrate(with = ...)]` or `#[migrate(try_with = ...)]` instead"
+                            ),
+                        ));
                     }
                     curr_node = next_idx;
                     curr_ty = next_ty;

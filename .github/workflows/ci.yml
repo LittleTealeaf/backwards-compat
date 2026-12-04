@@ -174,14 +174,14 @@ jobs:
             (
               cd "$BASE_WORKTREE"
               CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
-                cargo clean -p backwards-compat -p backwards-compat-derive
+                cargo clean --profile bench -p backwards-compat -p backwards-compat-derive
               CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
-                cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 --save-baseline pr-base
+                cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 --save-baseline base
             )
             git worktree remove --force "$BASE_WORKTREE"
 
-            cargo clean -p backwards-compat -p backwards-compat-derive
-            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 --baseline pr-base \
+            cargo clean --profile bench -p backwards-compat -p backwards-compat-derive
+            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 \
               | tee "${RUNNER_TEMP}/bench_output.txt"
           else
             cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 \
@@ -240,10 +240,10 @@ jobs:
                   new_data = json.loads(new_est_path.read_text(encoding="utf-8"))
                   new_mean = float(new_data["mean"]["point_estimate"])
 
-                  base_est_path = bench_dir / "pr-base" / "estimates.json"
+                  base_est_path = bench_dir / "base" / "estimates.json"
                   change_est_path = bench_dir / "change" / "estimates.json"
 
-                  if not base_est_path.exists():
+                  if not base_est_path.exists() or not change_est_path.exists():
                       counts["new"] += 1
                       rows.append((bench_name, "-", fmt_ns(new_mean), "-", "new"))
                       continue
@@ -251,21 +251,17 @@ jobs:
                   base_data = json.loads(base_est_path.read_text(encoding="utf-8"))
                   base_mean = float(base_data["mean"]["point_estimate"])
 
-                  if change_est_path.exists():
-                      change_data = json.loads(change_est_path.read_text(encoding="utf-8"))
-                      change_mean = float(change_data["mean"]["point_estimate"])
-                      ci = change_data["mean"]["confidence_interval"]
-                      ci_low = float(ci["lower_bound"])
-                      ci_high = float(ci["upper_bound"])
-                      delta_pct = change_mean * 100.0
-                      if delta_pct < -2.0 and ci_high < 0.0:
-                          status = "improved"
-                      elif delta_pct > 2.0 and ci_low > 0.0:
-                          status = "regressed"
-                      else:
-                          status = "no-change"
+                  change_data = json.loads(change_est_path.read_text(encoding="utf-8"))
+                  change_mean = float(change_data["mean"]["point_estimate"])
+                  ci = change_data["mean"]["confidence_interval"]
+                  ci_low = float(ci["lower_bound"])
+                  ci_high = float(ci["upper_bound"])
+                  delta_pct = change_mean * 100.0
+                  if delta_pct < -2.0 and ci_high < 0.0:
+                      status = "improved"
+                  elif delta_pct > 2.0 and ci_low > 0.0:
+                      status = "regressed"
                   else:
-                      delta_pct = ((new_mean - base_mean) / base_mean * 100.0) if base_mean != 0.0 else 0.0
                       status = "no-change"
 
                   counts[status] += 1
@@ -435,13 +431,22 @@ jobs:
         with:
           toolchain: stable
           cache-key: release-linux-size
-      - name: Build Full-Features Example (Release)
-        run: cargo build --release --example full_features --all-features
+      - name: Build Feature Examples (Release)
+        run: cargo build --release --examples --all-features
       - name: Measure & Compare Binary Size
-        uses: LittleTealeaf/github-actions/binary-size@d8bbf2e20431de84ae89bc62bf6f6c8fe8347ced # v1.0.13
+        uses: LittleTealeaf/github-actions/binary-size@350dcdcaab33a65d134413624b870867ebf13979 # v1.1.0
         with:
-          binary-path: target/release/examples/full_features
-          name: full_features
+          binary-paths: |
+            target/release/examples/baseline_serde
+            target/release/examples/internal_tagging
+            target/release/examples/adjacent_tagging
+            target/release/examples/external_tagging
+            target/release/examples/untagged_fallback
+            target/release/examples/migrations_dag
+            target/release/examples/field_versioning
+            target/release/examples/rolling_deploys
+            target/release/examples/schemars_schema
+            target/release/examples/full_features
           target-label: linux-x86_64
           cache-prefix: binary-size-linux
           default-branch: master

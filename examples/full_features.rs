@@ -1680,6 +1680,160 @@ fn run_schemars_integration() {
 #[cfg(not(feature = "schemars"))]
 const fn run_schemars_integration() {}
 
+// =============================================================================
+// 15. Same-type migrations (`Self` -> `Self` and field-level same-type)
+// =============================================================================
+
+#[derive(Debug, Error, PartialEq, Eq)]
+enum QuotaMigrationError {
+    #[error("quota limit {0} must be positive")]
+    NonPositiveLimit(u32),
+}
+
+const fn scale_quota_v1(mut cfg: QuotaConfig) -> QuotaConfig {
+    cfg.limit = cfg.limit.saturating_mul(10);
+    cfg.steps += 1;
+    cfg
+}
+
+const fn validate_quota_v2(mut cfg: QuotaConfig) -> Result<QuotaConfig, QuotaMigrationError> {
+    if cfg.limit == 0 {
+        return Err(QuotaMigrationError::NonPositiveLimit(cfg.limit));
+    }
+    cfg.limit += 5;
+    cfg.steps += 1;
+    Ok(cfg)
+}
+
+const fn normalize_quota_v3(mut cfg: QuotaConfig) -> QuotaConfig {
+    cfg.limit *= 2;
+    cfg.steps += 1;
+    cfg
+}
+
+// Same-type container migrations: the wire layout of `QuotaConfig` is unchanged, while
+// semantic values transform through sequential (`1 -> 2`), explicit tag (`2 => 3`),
+// pipe-aliased (`3 | 30 => Self`), and current (`4: Self`) entries.
+#[backwards_compat(
+    tag = "version",
+    versions(
+        #[migrate(with = scale_quota_v1)] 1: Self,
+        #[migrate(try_with = validate_quota_v2)] 2: Self => 3,
+        #[migrate(with = normalize_quota_v3)] 3 | 30: Self => Self,
+        #[current] 4: Self,
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+struct QuotaConfig {
+    limit: u32,
+    steps: u8,
+}
+
+const fn seconds_to_millis(seconds: u64) -> u64 {
+    seconds.saturating_mul(1_000)
+}
+
+// Field-level same-type migration: v1 stored seconds (`u64`), v2 stores milliseconds (`u64`).
+#[backwards_compat]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct TimeoutPolicy {
+    #[backwards_compat(versions(
+        #[migrate(with = seconds_to_millis)] 1: u64,
+        2: Self,
+    ))]
+    timeout_ms: u64,
+}
+
+fn run_same_type_migrations() {
+    // v1 -> v2 (with) -> v3 (try_with) -> v4 (with)
+    let from_v1: QuotaConfig =
+        serde_json::from_str(black_box(r#"{"version":1,"limit":2,"steps":0}"#)).expect("QuotaConfig v1 ok");
+    assert_eq!(
+        black_box(&from_v1),
+        &QuotaConfig { limit: 50, steps: 3 },
+        "v1 same-type chain must run v1 -> v2 -> v3 -> v4"
+    );
+
+    // v1 failing downstream in v2's try_with validator
+    let v1_err = serde_json::from_str::<QuotaConfig>(black_box(r#"{"version":1,"limit":0,"steps":0}"#))
+        .expect_err("QuotaConfig v1 with zero limit must fail in v2");
+    assert!(
+        black_box(v1_err.to_string()).contains("must be positive"),
+        "v2 try_with error must propagate from v1 chain"
+    );
+
+    // v2 -> 3 (try_with) -> Self (with)
+    let from_v2: QuotaConfig =
+        serde_json::from_str(black_box(r#"{"version":2,"limit":10,"steps":0}"#)).expect("QuotaConfig v2 ok");
+    assert_eq!(
+        black_box(&from_v2),
+        &QuotaConfig { limit: 30, steps: 2 },
+        "v2 same-type jump to v3 must reach v4"
+    );
+
+    // v2 failing directly in try_with
+    let v2_err = serde_json::from_str::<QuotaConfig>(black_box(r#"{"version":2,"limit":0,"steps":0}"#))
+        .expect_err("QuotaConfig v2 with zero limit must fail");
+    assert!(
+        black_box(v2_err.to_string()).contains("must be positive"),
+        "v2 try_with error must propagate"
+    );
+
+    // v3 and pipe alias v30 must each execute normalize_quota_v3 exactly once
+    let from_v3: QuotaConfig =
+        serde_json::from_str(black_box(r#"{"version":3,"limit":7,"steps":0}"#)).expect("QuotaConfig v3 ok");
+    let from_v30: QuotaConfig =
+        serde_json::from_str(black_box(r#"{"version":30,"limit":7,"steps":0}"#)).expect("QuotaConfig v30 ok");
+    assert_eq!(
+        black_box(&from_v3),
+        &QuotaConfig { limit: 14, steps: 1 },
+        "v3 same-type migration must run once"
+    );
+    assert_eq!(
+        black_box(&from_v30),
+        &from_v3,
+        "pipe alias v30 must execute normalize_quota_v3 once"
+    );
+
+    // Current v4 bypasses all migrations and serializes at version 4
+    let from_v4: QuotaConfig =
+        serde_json::from_str(black_box(r#"{"version":4,"limit":99,"steps":0}"#)).expect("QuotaConfig v4 ok");
+    assert_eq!(
+        black_box(&from_v4),
+        &QuotaConfig { limit: 99, steps: 0 },
+        "current v4 must not run any migration"
+    );
+    let encoded = serde_json::to_string(black_box(&from_v4)).expect("serialize QuotaConfig");
+    assert!(
+        black_box(&encoded).contains(r#""version":4"#),
+        "QuotaConfig must serialize at current version 4"
+    );
+
+    // Field-level same-type migration (u64 seconds -> u64 milliseconds)
+    let legacy_policy: TimeoutPolicy =
+        serde_json::from_str(black_box(r#"{"timeout_ms":{"version":1,"data":5}}"#))
+            .expect("TimeoutPolicy v1 field migration");
+    assert_eq!(
+        black_box(&legacy_policy),
+        &TimeoutPolicy { timeout_ms: 5_000 },
+        "field-level same-type v1 must convert seconds to milliseconds"
+    );
+    let current_policy: TimeoutPolicy =
+        serde_json::from_str(black_box(r#"{"timeout_ms":{"version":2,"data":250}}"#))
+            .expect("TimeoutPolicy v2 field");
+    assert_eq!(
+        black_box(&current_policy),
+        &TimeoutPolicy { timeout_ms: 250 },
+        "field-level same-type v2 must keep milliseconds unchanged"
+    );
+    let policy_json = serde_json::to_string(black_box(&legacy_policy)).expect("serialize TimeoutPolicy");
+    assert_eq!(
+        black_box(&policy_json),
+        r#"{"timeout_ms":{"version":2,"data":5000}}"#,
+        "TimeoutPolicy must serialize field at current version 2"
+    );
+}
+
 fn main() {
     run_core_struct_versioning();
     run_dag_and_migration_modes();
@@ -1695,4 +1849,5 @@ fn main() {
     run_feature_gated_versions();
     run_streaming_vs_out_of_order();
     run_schemars_integration();
+    run_same_type_migrations();
 }
