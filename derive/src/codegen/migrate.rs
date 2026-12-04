@@ -31,6 +31,7 @@ struct MigrationHelper {
     next_helper: Option<(usize, bool)>,
     is_fallible: bool,
     unconditional: bool,
+    all_callers_cold: bool,
     cfgs: Vec<TokenStream>,
 }
 
@@ -53,6 +54,7 @@ impl MigrationHelperPool {
         &mut self,
         steps: &[MigrationStep],
         path_cfg: Option<&TokenStream>,
+        is_cold: bool,
     ) -> Option<(syn::Ident, bool)> {
         if steps.is_empty() {
             return None;
@@ -66,6 +68,7 @@ impl MigrationHelperPool {
             };
             let id = if let Some(&existing_id) = self.suffix_to_id.get(&suffix_key) {
                 if let Some(helper) = self.helpers.get_mut(existing_id) {
+                    helper.all_callers_cold &= is_cold;
                     match path_cfg {
                         None => {
                             helper.unconditional = true;
@@ -93,6 +96,7 @@ impl MigrationHelperPool {
                     next_helper: child,
                     is_fallible,
                     unconditional,
+                    all_callers_cold: is_cold,
                     cfgs,
                 });
                 self.suffix_to_id.insert(suffix_key, new_id);
@@ -183,8 +187,15 @@ impl MigrationHelperPool {
                 }
             };
 
+            let cold_attr = if helper.all_callers_cold {
+                quote!(#[cold])
+            } else {
+                TokenStream::new()
+            };
+
             defs.push(quote! {
                 #cfg_tokens
+                #cold_attr
                 #[allow(dead_code, reason = "internal migration helper")]
                 fn #fn_ident #impl_generics (__val: #from_ty) -> #ret_ty #where_clause {
                     #body
@@ -201,6 +212,7 @@ pub(super) fn generate_arm_conversion_stmts(
     path: Option<&ResolvedPath>,
     wire_mode: SelfWireMode<'_>,
     migration_pool: &mut MigrationHelperPool,
+    is_cold: bool,
 ) -> TokenStream {
     let mut stmts = if ty == target_ty && matches!(wire_mode, SelfWireMode::Shadow(_)) {
         quote! {
@@ -213,7 +225,8 @@ pub(super) fn generate_arm_conversion_stmts(
     let Some(p) = path else {
         return stmts;
     };
-    let Some((fn_ident, is_fallible)) = migration_pool.register_path(&p.steps, p.cfg.as_ref()) else {
+    let Some((fn_ident, is_fallible)) = migration_pool.register_path(&p.steps, p.cfg.as_ref(), is_cold)
+    else {
         return stmts;
     };
 

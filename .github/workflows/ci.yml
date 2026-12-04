@@ -443,6 +443,7 @@ jobs:
             target/release/examples/external_tagging
             target/release/examples/untagged_fallback
             target/release/examples/migrations_dag
+            target/release/examples/migrations_dag_cold
             target/release/examples/field_versioning
             target/release/examples/rolling_deploys
             target/release/examples/schemars_schema

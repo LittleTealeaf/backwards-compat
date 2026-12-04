@@ -142,70 +142,204 @@ pub enum SerializeConvertMode {
     TryWith(syn::ExprPath),
 }
 
-/// Parse a conversion mode from `#[serialize...]` or `#[serializable...]`.
+/// Parse a conversion mode and optional `cold` flag from `#[serialize...]` or `#[serializable...]`.
 ///
-/// Supports bare `#[attr]`, `#[attr(into)]`, `#[attr(try_into)]`, `#[attr(with = fn_path)]`,
-/// and `#[attr(try_with = fn_path)]`.
-fn parse_serialize_convert_mode(attr: &Attribute, attr_name: &str) -> syn::Result<SerializeConvertMode> {
+/// Supports bare `#[attr]`, `#[attr(cold)]`, `#[attr(into)]`, `#[attr(try_into)]`,
+/// `#[attr(with = fn_path)]`, `#[attr(try_with = fn_path)]`, and comma-separated combinations
+/// with `cold` in any order (e.g. `#[attr(into, cold)]` or `#[attr(cold, try_with = fn_path)]`).
+fn parse_serialize_convert_mode(
+    attr: &Attribute,
+    attr_name: &str,
+) -> syn::Result<(SerializeConvertMode, bool)> {
     match &attr.meta {
-        syn::Meta::Path(_) => Ok(SerializeConvertMode::Into),
+        syn::Meta::Path(_) => Ok((SerializeConvertMode::Into, false)),
         syn::Meta::List(_) => attr.parse_args_with(|args: ParseStream| {
-            let kw: Ident = args.parse()?;
-            let kw_str = kw.to_string();
-            match kw_str.as_str() {
-                "into" => {
-                    if !args.is_empty() {
-                        return Err(syn::Error::new(
-                            args.span(),
-                            format!("unexpected trailing tokens in `#[{attr_name}(into)]`"),
-                        ));
-                    }
-                    Ok(SerializeConvertMode::Into)
-                }
-                "try_into" => {
-                    if !args.is_empty() {
-                        return Err(syn::Error::new(
-                            args.span(),
-                            format!("unexpected trailing tokens in `#[{attr_name}(try_into)]`"),
-                        ));
-                    }
-                    Ok(SerializeConvertMode::TryInto)
-                }
-                "with" => {
-                    args.parse::<Token![=]>()?;
-                    let fn_path: syn::ExprPath = args.parse()?;
-                    if !args.is_empty() {
-                        return Err(syn::Error::new(
-                            args.span(),
-                            format!("unexpected trailing tokens in `#[{attr_name}(with = ...)]`"),
-                        ));
-                    }
-                    Ok(SerializeConvertMode::With(fn_path))
-                }
-                "try_with" => {
-                    args.parse::<Token![=]>()?;
-                    let fn_path: syn::ExprPath = args.parse()?;
-                    if !args.is_empty() {
-                        return Err(syn::Error::new(
-                            args.span(),
-                            format!("unexpected trailing tokens in `#[{attr_name}(try_with = ...)]`"),
-                        ));
-                    }
-                    Ok(SerializeConvertMode::TryWith(fn_path))
-                }
-                _ => Err(syn::Error::new(
-                    kw.span(),
+            if args.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    attr,
                     format!(
-                        "expected `into`, `try_into`, `with = <fn_path>`, or `try_with = <fn_path>` inside `#[{attr_name}(...)]`"
+                        "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[{attr_name}(...)]`"
                     ),
-                )),
+                ));
             }
+            let mut mode: Option<SerializeConvertMode> = None;
+            let mut is_cold = false;
+
+            while !args.is_empty() {
+                let kw: Ident = args.parse()?;
+                let kw_str = kw.to_string();
+                match kw_str.as_str() {
+                    "cold" => {
+                        if is_cold {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                format!("duplicate `cold` option inside `#[{attr_name}(...)]`"),
+                            ));
+                        }
+                        is_cold = true;
+                    }
+                    "into" => {
+                        if mode.is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                format!("duplicate conversion mode inside `#[{attr_name}(...)]`"),
+                            ));
+                        }
+                        mode = Some(SerializeConvertMode::Into);
+                    }
+                    "try_into" => {
+                        if mode.is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                format!("duplicate conversion mode inside `#[{attr_name}(...)]`"),
+                            ));
+                        }
+                        mode = Some(SerializeConvertMode::TryInto);
+                    }
+                    "with" => {
+                        if mode.is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                format!("duplicate conversion mode inside `#[{attr_name}(...)]`"),
+                            ));
+                        }
+                        args.parse::<Token![=]>()?;
+                        let fn_path: syn::ExprPath = args.parse()?;
+                        mode = Some(SerializeConvertMode::With(fn_path));
+                    }
+                    "try_with" => {
+                        if mode.is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                format!("duplicate conversion mode inside `#[{attr_name}(...)]`"),
+                            ));
+                        }
+                        args.parse::<Token![=]>()?;
+                        let fn_path: syn::ExprPath = args.parse()?;
+                        mode = Some(SerializeConvertMode::TryWith(fn_path));
+                    }
+                    _ => {
+                        return Err(syn::Error::new(
+                            kw.span(),
+                            format!(
+                                "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[{attr_name}(...)]`"
+                            ),
+                        ));
+                    }
+                }
+
+                if args.peek(Token![,]) {
+                    args.parse::<Token![,]>()?;
+                } else if !args.is_empty() {
+                    return Err(syn::Error::new(
+                        args.span(),
+                        format!("expected `,` between options in `#[{attr_name}(...)]`"),
+                    ));
+                }
+            }
+
+            Ok((mode.unwrap_or(SerializeConvertMode::Into), is_cold))
         }),
         syn::Meta::NameValue(_) => Err(syn::Error::new_spanned(
             attr,
             format!(
-                "expected `#[{attr_name}]`, `#[{attr_name}(into)]`, `#[{attr_name}(try_into)]`, `#[{attr_name}(with = fn_path)]`, or `#[{attr_name}(try_with = fn_path)]`"
+                "expected `#[{attr_name}]`, `#[{attr_name}(into)]`, `#[{attr_name}(try_into)]`, `#[{attr_name}(with = fn_path)]`, `#[{attr_name}(try_with = fn_path)]`, or `#[{attr_name}(..., cold)]`"
             ),
+        )),
+    }
+}
+
+/// Parse `#[migrate(...)]` options: `from`, `try_from`, `with = fn_path`, `try_with = fn_path`,
+/// and optional `cold` in any comma-separated order.
+fn parse_migrate_attr(attr: &Attribute) -> syn::Result<(bool, Option<syn::ExprPath>, bool)> {
+    match &attr.meta {
+        syn::Meta::List(_) => attr.parse_args_with(|args: ParseStream| {
+            if args.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[migrate(...)]`",
+                ));
+            }
+            let mut mode: Option<(bool, Option<syn::ExprPath>)> = None;
+            let mut is_cold = false;
+
+            while !args.is_empty() {
+                let kw: Ident = args.parse()?;
+                let kw_str = kw.to_string();
+                match kw_str.as_str() {
+                    "cold" => {
+                        if is_cold {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                "duplicate `cold` option inside `#[migrate(...)]`",
+                            ));
+                        }
+                        is_cold = true;
+                    }
+                    "from" => {
+                        if mode.is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                "duplicate migration mode inside `#[migrate(...)]`",
+                            ));
+                        }
+                        mode = Some((false, None));
+                    }
+                    "try_from" => {
+                        if mode.is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                "duplicate migration mode inside `#[migrate(...)]`",
+                            ));
+                        }
+                        mode = Some((true, None));
+                    }
+                    "with" => {
+                        if mode.is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                "duplicate migration mode inside `#[migrate(...)]`",
+                            ));
+                        }
+                        args.parse::<Token![=]>()?;
+                        let fn_path: syn::ExprPath = args.parse()?;
+                        mode = Some((false, Some(fn_path)));
+                    }
+                    "try_with" => {
+                        if mode.is_some() {
+                            return Err(syn::Error::new(
+                                kw.span(),
+                                "duplicate migration mode inside `#[migrate(...)]`",
+                            ));
+                        }
+                        args.parse::<Token![=]>()?;
+                        let fn_path: syn::ExprPath = args.parse()?;
+                        mode = Some((true, Some(fn_path)));
+                    }
+                    _ => {
+                        return Err(syn::Error::new(
+                            kw.span(),
+                            "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[migrate(...)]`",
+                        ));
+                    }
+                }
+
+                if args.peek(Token![,]) {
+                    args.parse::<Token![,]>()?;
+                } else if !args.is_empty() {
+                    return Err(syn::Error::new(
+                        args.span(),
+                        "expected `,` between options in `#[migrate(...)]`",
+                    ));
+                }
+            }
+
+            let (fallible, with_fn) = mode.unwrap_or((false, None));
+            Ok((fallible, with_fn, is_cold))
+        }),
+        syn::Meta::Path(_) | syn::Meta::NameValue(_) => Err(syn::Error::new_spanned(
+            attr,
+            "expected `#[migrate(from)]`, `#[migrate(try_from)]`, `#[migrate(with = fn_path)]`, `#[migrate(try_with = fn_path)]`, or `#[migrate(..., cold)]`",
         )),
     }
 }
@@ -238,6 +372,8 @@ pub struct VersionEntry {
     pub serialize: Option<SerializeConvertMode>,
     pub is_alias: bool,
     pub serializable: Option<SerializeConvertMode>,
+    pub de_cold: bool,
+    pub ser_cold: bool,
     pub with_fn: Option<syn::ExprPath>,
     pub explicit_next: Option<ExplicitNext>,
 }
@@ -291,6 +427,7 @@ pub struct BackwardsCompatArgs {
     pub tag_field: String,
     pub content_field: Option<String>,
     pub external: bool,
+    pub cold: bool,
     pub dump: bool,
     pub serialize: bool,
     pub deserialize: bool,
@@ -308,6 +445,7 @@ impl Parse for BackwardsCompatArgs {
         let mut content_field_span = None;
         let mut external = false;
         let mut external_span = None;
+        let mut cold = false;
         let mut dump = false;
         let mut serialize = true;
         let mut serialize_span = None;
@@ -379,6 +517,17 @@ impl Parse for BackwardsCompatArgs {
                 }
                 external = true;
                 external_span = Some(ident.span());
+            } else if ident_str == "cold" {
+                if input.peek(Token![=]) || input.peek(syn::token::Paren) {
+                    return Err(syn::Error::new(input.span(), "`cold` does not take a value"));
+                }
+                if cold {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        "duplicate `cold` attribute argument",
+                    ));
+                }
+                cold = true;
             } else if ident_str == "dump" {
                 dump = true;
             } else if ident_str == "serialize" {
@@ -428,6 +577,9 @@ impl Parse for BackwardsCompatArgs {
                     let mut serialize_attr_span = None;
                     let mut serializable: Option<SerializeConvertMode> = None;
                     let mut serializable_attr_span = None;
+                    let mut entry_cold = false;
+                    let mut migrate_cold = false;
+                    let mut ser_attr_cold = false;
                     let mut with_fn = None;
                     let mut cfgs = Vec::new();
 
@@ -439,70 +591,25 @@ impl Parse for BackwardsCompatArgs {
                                     "duplicate `#[migrate(...)]` attribute on version entry",
                                 ));
                             }
-                            match &attr.meta {
-                                syn::Meta::List(_) => {
-                                    let (parsed_fallible, parsed_with_fn) =
-                                        attr.parse_args_with(|args: ParseStream| {
-                                            let kw: Ident = args.parse()?;
-                                            let kw_str = kw.to_string();
-                                            match kw_str.as_str() {
-                                                "from" => {
-                                                    if !args.is_empty() {
-                                                        return Err(syn::Error::new(
-                                                            args.span(),
-                                                            "unexpected trailing tokens in `#[migrate(from)]`",
-                                                        ));
-                                                    }
-                                                    Ok((false, None))
-                                                }
-                                                "try_from" => {
-                                                    if !args.is_empty() {
-                                                        return Err(syn::Error::new(
-                                                            args.span(),
-                                                            "unexpected trailing tokens in `#[migrate(try_from)]`",
-                                                        ));
-                                                    }
-                                                    Ok((true, None))
-                                                }
-                                                "with" => {
-                                                    args.parse::<Token![=]>()?;
-                                                    let fn_path: syn::ExprPath = args.parse()?;
-                                                    if !args.is_empty() {
-                                                        return Err(syn::Error::new(
-                                                            args.span(),
-                                                            "unexpected trailing tokens in `#[migrate(with = ...)]`",
-                                                        ));
-                                                    }
-                                                    Ok((false, Some(fn_path)))
-                                                }
-                                                "try_with" => {
-                                                    args.parse::<Token![=]>()?;
-                                                    let fn_path: syn::ExprPath = args.parse()?;
-                                                    if !args.is_empty() {
-                                                        return Err(syn::Error::new(
-                                                            args.span(),
-                                                            "unexpected trailing tokens in `#[migrate(try_with = ...)]`",
-                                                        ));
-                                                    }
-                                                    Ok((true, Some(fn_path)))
-                                                }
-                                                _ => Err(syn::Error::new(
-                                                    kw.span(),
-                                                    "expected `from`, `try_from`, `with = <fn_path>`, or `try_with = <fn_path>` inside `#[migrate(...)]`",
-                                                )),
-                                            }
-                                        })?;
-                                    migrate_attr_span = Some(attr.span());
-                                    fallible = parsed_fallible;
-                                    with_fn = parsed_with_fn;
-                                }
-                                syn::Meta::Path(_) | syn::Meta::NameValue(_) => {
-                                    return Err(syn::Error::new_spanned(
-                                        attr,
-                                        "expected `#[migrate(from)]`, `#[migrate(try_from)]`, `#[migrate(with = fn_path)]`, or `#[migrate(try_with = fn_path)]`",
-                                    ));
-                                }
+                            let (parsed_fallible, parsed_with_fn, parsed_cold) = parse_migrate_attr(&attr)?;
+                            migrate_attr_span = Some(attr.span());
+                            fallible = parsed_fallible;
+                            with_fn = parsed_with_fn;
+                            migrate_cold = parsed_cold;
+                        } else if attr.path().is_ident("cold") {
+                            if !matches!(attr.meta, syn::Meta::Path(_)) {
+                                return Err(syn::Error::new_spanned(
+                                    attr,
+                                    "expected bare `#[cold]` attribute",
+                                ));
                             }
+                            if entry_cold {
+                                return Err(syn::Error::new_spanned(
+                                    attr,
+                                    "duplicate `#[cold]` attribute on version entry",
+                                ));
+                            }
+                            entry_cold = true;
                         } else if attr.path().is_ident("current") {
                             if !matches!(attr.meta, syn::Meta::Path(_)) {
                                 return Err(syn::Error::new_spanned(
@@ -525,7 +632,10 @@ impl Parse for BackwardsCompatArgs {
                                     "duplicate `#[serialize]` attribute on version entry",
                                 ));
                             }
-                            serialize_entry_mode = Some(parse_serialize_convert_mode(&attr, "serialize")?);
+                            let (parsed_mode, parsed_cold) =
+                                parse_serialize_convert_mode(&attr, "serialize")?;
+                            serialize_entry_mode = Some(parsed_mode);
+                            ser_attr_cold |= parsed_cold;
                             serialize_attr_span = Some(attr.span());
                         } else if attr.path().is_ident("serializable") {
                             if serializable.is_some() {
@@ -534,7 +644,10 @@ impl Parse for BackwardsCompatArgs {
                                     "duplicate `#[serializable]` attribute on version entry",
                                 ));
                             }
-                            serializable = Some(parse_serialize_convert_mode(&attr, "serializable")?);
+                            let (parsed_mode, parsed_cold) =
+                                parse_serialize_convert_mode(&attr, "serializable")?;
+                            serializable = Some(parsed_mode);
+                            ser_attr_cold |= parsed_cold;
                             serializable_attr_span = Some(attr.span());
                         // LEGACY (deprecated): remove in 5.0
                         } else if attr.path().is_ident("fallible") {
@@ -571,7 +684,7 @@ impl Parse for BackwardsCompatArgs {
                             return Err(syn::Error::new_spanned(
                                 &attr,
                                 format!(
-                                    "unsupported attribute `{}` on version entry; only `#[cfg(...)]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported",
+                                    "unsupported attribute `{}` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported",
                                     attr.path().to_token_stream()
                                 ),
                             ));
@@ -672,6 +785,9 @@ impl Parse for BackwardsCompatArgs {
                         }
                     }
 
+                    let de_cold = entry_cold || migrate_cold;
+                    let ser_cold = entry_cold || ser_attr_cold;
+
                     for (idx, (tag, tag_span)) in tags.into_iter().enumerate() {
                         versions.push(VersionEntry {
                             cfgs: cfgs.clone(),
@@ -688,6 +804,8 @@ impl Parse for BackwardsCompatArgs {
                             },
                             is_alias: idx > 0,
                             serializable: if idx == 0 { serializable.take() } else { None },
+                            de_cold,
+                            ser_cold,
                             with_fn: with_fn.clone(),
                             explicit_next: explicit_next.clone(),
                         });
@@ -743,6 +861,7 @@ impl Parse for BackwardsCompatArgs {
             tag_field,
             content_field,
             external,
+            cold,
             dump,
             serialize,
             deserialize,
@@ -909,6 +1028,25 @@ impl BackwardsCompatArgs {
             },
         );
 
+        if self.cold {
+            let mut group_is_active = false;
+            for entry in &mut versions {
+                if !entry.is_alias {
+                    group_is_active =
+                        entry.tag.matches(&current_version) || entry.tag.matches(&serialize_version);
+                }
+                if !group_is_active {
+                    entry.de_cold = true;
+                    entry.ser_cold = true;
+                }
+            }
+        }
+
+        let serialize_cold = versions
+            .iter()
+            .find(|entry| entry.tag.matches(&serialize_version))
+            .is_some_and(|entry| entry.ser_cold);
+
         for entry in &versions {
             if entry.tag.matches(&current_version)
                 && let Some(first_cfg) = entry.cfgs.first()
@@ -994,6 +1132,7 @@ impl BackwardsCompatArgs {
             serialize_version,
             serialize_version_span,
             serialize_mode,
+            serialize_cold,
             dump: self.dump,
             serialize: self.serialize,
             deserialize: self.deserialize,
@@ -1020,6 +1159,7 @@ pub struct BackwardsCompatInput {
     pub serialize_version: VersionTag,
     pub serialize_version_span: proc_macro2::Span,
     pub serialize_mode: SerializeConvertMode,
+    pub serialize_cold: bool,
     pub dump: bool,
     pub serialize: bool,
     pub deserialize: bool,
