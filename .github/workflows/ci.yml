@@ -127,25 +127,11 @@ jobs:
         run: cargo doc --workspace --all-features --no-deps
 
   bench:
-    name: Serde Benchmarks
+    name: Benchmarks
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Fetch Base Branch
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
@@ -154,43 +140,88 @@ jobs:
           cache-key: bench
 
       - name: Run Benchmarks
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf "${GITHUB_WORKSPACE}/target/criterion"
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            BASE_WORKTREE="${RUNNER_TEMP}/base-worktree"
-            cleanup() {
-              if [ -d "$BASE_WORKTREE" ]; then
-                git worktree remove --force "$BASE_WORKTREE" || true
-              fi
-            }
-            trap cleanup EXIT
+          rm -rf target/criterion
+          cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 \
+            | tee target/bench_output.txt
 
-            git worktree add --detach "$BASE_WORKTREE" "origin/${BASE_REF}"
-            (
-              cd "$BASE_WORKTREE"
-              CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
-                cargo clean --profile bench -p backwards-compat -p backwards-compat-derive
-              CARGO_TARGET_DIR="${GITHUB_WORKSPACE}/target" \
-                cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 --save-baseline base
-            )
-            git worktree remove --force "$BASE_WORKTREE"
+      - name: Write Benchmark Summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Criterion Benchmark Results"
+            echo ""
+            echo '```text'
+            cat target/bench_output.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-            cargo clean --profile bench -p backwards-compat -p backwards-compat-derive
-            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 \
-              | tee "${RUNNER_TEMP}/bench_output.txt"
-          else
-            cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 \
-              | tee "${RUNNER_TEMP}/bench_output.txt"
-          fi
+      - name: Upload Criterion Results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: criterion-head
+          path: |
+            target/criterion
+            target/bench_output.txt
 
-      - name: Format Benchmark Results
+  bench-base:
+    name: Base Benchmarks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Base Branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache-key: bench-base
+
+      - name: Run Base Benchmarks
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf target/criterion
+          cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300
+
+      - name: Upload Base Criterion Results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: criterion-base
+          path: target/criterion
+          retention-days: 1
+
+  bench-compare:
+    name: Benchmark Comparison
+    if: github.event_name == 'pull_request'
+    needs:
+      - bench
+      - bench-base
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Download PR Criterion Results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: criterion-head
+          path: criterion-head
+
+      - name: Download Base Criterion Results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: criterion-base
+          path: criterion-base
+
+      - name: Format Benchmark Comparison
         env:
-          EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         shell: bash
         run: |
@@ -200,21 +231,9 @@ jobs:
           import os
           from pathlib import Path
 
-          event_name = os.environ["EVENT_NAME"]
           base_ref = os.environ.get("BASE_REF", "")
           runner_temp = Path(os.environ["RUNNER_TEMP"])
           summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
-          raw_output_path = runner_temp / "bench_output.txt"
-          raw_output = raw_output_path.read_text(encoding="utf-8") if raw_output_path.exists() else ""
-
-          if event_name != "pull_request":
-              with summary_path.open("a", encoding="utf-8") as fh:
-                  fh.write("## Criterion Benchmark Results\n\n```text\n")
-                  fh.write(raw_output)
-                  if raw_output and not raw_output.endswith("\n"):
-                      fh.write("\n")
-                  fh.write("```\n")
-              raise SystemExit(0)
 
           def fmt_ns(ns: float) -> str:
               abs_ns = abs(ns)
@@ -226,46 +245,68 @@ jobs:
                   return f"{ns / 1e3:.2f} us"
               return f"{ns:.2f} ns"
 
-          criterion_root = Path("target/criterion")
-          rows = []
-          counts = {"improved": 0, "regressed": 0, "no-change": 0, "new": 0}
-
-          if criterion_root.is_dir():
-              for new_est_path in sorted(criterion_root.rglob("new/estimates.json")):
-                  if "report" in new_est_path.parts:
+          def load_estimates(root: Path) -> dict[str, tuple[float, float, float]]:
+              estimates: dict[str, tuple[float, float, float]] = {}
+              if not root.is_dir():
+                  return estimates
+              for est_path in sorted(root.rglob("new/estimates.json")):
+                  if "report" in est_path.parts:
                       continue
-                  bench_dir = new_est_path.parent.parent
-                  bench_name = bench_dir.relative_to(criterion_root).as_posix()
-
-                  new_data = json.loads(new_est_path.read_text(encoding="utf-8"))
-                  new_mean = float(new_data["mean"]["point_estimate"])
-
-                  base_est_path = bench_dir / "base" / "estimates.json"
-                  change_est_path = bench_dir / "change" / "estimates.json"
-
-                  if not base_est_path.exists() or not change_est_path.exists():
-                      counts["new"] += 1
-                      rows.append((bench_name, "-", fmt_ns(new_mean), "-", "new"))
-                      continue
-
-                  base_data = json.loads(base_est_path.read_text(encoding="utf-8"))
-                  base_mean = float(base_data["mean"]["point_estimate"])
-
-                  change_data = json.loads(change_est_path.read_text(encoding="utf-8"))
-                  change_mean = float(change_data["mean"]["point_estimate"])
-                  ci = change_data["mean"]["confidence_interval"]
+                  bench_dir = est_path.parent.parent
+                  bench_name = bench_dir.relative_to(root).as_posix()
+                  data = json.loads(est_path.read_text(encoding="utf-8"))
+                  mean_info = data["mean"]
+                  mean = float(mean_info["point_estimate"])
+                  ci = mean_info["confidence_interval"]
                   ci_low = float(ci["lower_bound"])
                   ci_high = float(ci["upper_bound"])
-                  delta_pct = change_mean * 100.0
-                  if delta_pct < -2.0 and ci_high < 0.0:
-                      status = "improved"
-                  elif delta_pct > 2.0 and ci_low > 0.0:
-                      status = "regressed"
-                  else:
-                      status = "no-change"
+                  estimates[bench_name] = (mean, ci_low, ci_high)
+              return estimates
 
-                  counts[status] += 1
-                  rows.append((bench_name, fmt_ns(base_mean), fmt_ns(new_mean), f"{delta_pct:+.2f}%", status))
+          # `criterion-head` contains `criterion/` and `bench_output.txt` (from multi-path upload)
+          head_root = Path("criterion-head/criterion")
+          if not head_root.is_dir():
+              head_root = Path("criterion-head")
+          base_root = Path("criterion-base")
+
+          raw_output_path = Path("criterion-head/bench_output.txt")
+          raw_output = raw_output_path.read_text(encoding="utf-8") if raw_output_path.exists() else ""
+
+          head_est = load_estimates(head_root)
+          base_est = load_estimates(base_root)
+
+          rows = []
+          counts = {"improved": 0, "regressed": 0, "no-change": 0, "new": 0, "removed": 0}
+
+          for bench_name in sorted(set(head_est) | set(base_est)):
+              in_head = bench_name in head_est
+              in_base = bench_name in base_est
+
+              if in_head and not in_base:
+                  head_mean, _, _ = head_est[bench_name]
+                  counts["new"] += 1
+                  rows.append((bench_name, "-", fmt_ns(head_mean), "-", "new"))
+                  continue
+
+              if in_base and not in_head:
+                  base_mean, _, _ = base_est[bench_name]
+                  counts["removed"] += 1
+                  rows.append((bench_name, fmt_ns(base_mean), "-", "-", "removed"))
+                  continue
+
+              base_mean, base_ci_low, base_ci_high = base_est[bench_name]
+              head_mean, head_ci_low, head_ci_high = head_est[bench_name]
+
+              delta_pct = ((head_mean - base_mean) / base_mean) * 100.0 if base_mean > 0.0 else 0.0
+              if delta_pct < -2.0 and head_ci_high < base_ci_low:
+                  status = "improved"
+              elif delta_pct > 2.0 and head_ci_low > base_ci_high:
+                  status = "regressed"
+              else:
+                  status = "no-change"
+
+              counts[status] += 1
+              rows.append((bench_name, fmt_ns(base_mean), fmt_ns(head_mean), f"{delta_pct:+.2f}%", status))
 
           lines = [
               "<!-- benchmark-comparison -->",
@@ -276,7 +317,8 @@ jobs:
                   f"Improved: **{counts['improved']}** | "
                   f"Regressed: **{counts['regressed']}** | "
                   f"No change: **{counts['no-change']}** | "
-                  f"New: **{counts['new']}**"
+                  f"New: **{counts['new']}** | "
+                  f"Removed: **{counts['removed']}**"
               ),
               "",
               "| Benchmark | Base | PR | Delta | Status |",
@@ -304,15 +346,15 @@ jobs:
 
           with summary_path.open("a", encoding="utf-8") as fh:
               fh.write(comment_md)
-              fh.write("\n<details>\n<summary>Raw Criterion Output</summary>\n\n```text\n")
-              fh.write(raw_output)
-              if raw_output and not raw_output.endswith("\n"):
-                  fh.write("\n")
-              fh.write("```\n</details>\n")
+              if raw_output:
+                  fh.write("\n<details>\n<summary>Raw Criterion Output</summary>\n\n```text\n")
+                  fh.write(raw_output)
+                  if not raw_output.endswith("\n"):
+                      fh.write("\n")
+                  fh.write("```\n</details>\n")
           PY
 
       - name: Post Sticky PR Comment
-        if: github.event_name == 'pull_request'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -355,12 +397,6 @@ jobs:
                 throw err;
               }
             }
-
-      - name: Upload Criterion Results
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: criterion-report
-          path: target/criterion
 
   coverage:
     name: Test Coverage
@@ -457,6 +493,8 @@ jobs:
       - msrv
       - docs-check
       - bench
+      - bench-base
+      - bench-compare
       - coverage
       - binary-size
     if: always()
