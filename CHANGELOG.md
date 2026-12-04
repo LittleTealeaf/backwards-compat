@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.5.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.4.1...v4.5.0) (2026-12-04)
+
+
+### Features
+
+* add #[hot] and per-attribute hot overrides for cold versions ([#121](https://github.com/LittleTealeaf/backwards-compat/issues/121)) ([92c1aa0](https://github.com/LittleTealeaf/backwards-compat/commit/92c1aa06a5e0953e09726a9281f7e93f22a20d70))
+
 ## [4.4.1](https://github.com/LittleTealeaf/backwards-compat/compare/v4.4.0...v4.4.1) (2026-12-04)
 
 
