@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.4.1](https://github.com/LittleTealeaf/backwards-compat/compare/v4.4.0...v4.4.1) (2026-12-04)
+
+
+### Performance Improvements
+
+* collapse cold dispatchers, embed internal tag in shadow wire, and unify benchmark CI ([#117](https://github.com/LittleTealeaf/backwards-compat/issues/117)) ([aa96548](https://github.com/LittleTealeaf/backwards-compat/commit/aa965480fe0e14c43bbe7a091a4ef1b257a34e50))
+
 ## [4.4.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.3.0...v4.4.0) (2026-12-04)
 
 
