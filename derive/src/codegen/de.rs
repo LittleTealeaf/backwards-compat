@@ -903,7 +903,6 @@ fn emit_visitor_body(
     // __bc_dispatch_de: used by internal tagging (fast & slow) and adjacent tagging (slow path).
     let mut warm_de_arms = Vec::new();
     let mut cold_de_arms = Vec::new();
-    let mut cold_tag_check_arms = Vec::new();
     for group in &merged_arms {
         let cfg_tokens = cfg_attr(group.cfg);
         let pats: Vec<TokenStream> = group
@@ -937,78 +936,44 @@ fn emit_visitor_body(
             },
         );
         if group.de_cold {
-            cold_tag_check_arms.push(quote! {
-                #cfg_tokens
-                #(#pats)|* => true,
-            });
             cold_de_arms.push(arm_tokens);
         } else {
             warm_de_arms.push(arm_tokens);
         }
     }
 
-    let has_cold_tagged = !cold_de_arms.is_empty();
-    let dispatch_de_body = if has_cold_tagged {
+    let dispatch_de_body = if cold_de_arms.is_empty() {
+        quote! {
+            match __tag {
+                #(#warm_de_arms,)*
+                #unknown_version_arm
+            }
+        }
+    } else {
         cold_visitor_methods.push(quote! {
             #[cold]
             #[inline(never)]
-            fn __bc_is_cold_tag(__tag: #tag_param_ty) -> bool {
-                match __tag {
-                    #(#cold_tag_check_arms)*
-                    _ => false,
-                }
-            }
-
-            #[cold]
-            #[inline(never)]
-            fn __bc_de_cold(
-                __tag: #tag_param_ty,
-                __content: ::backwards_compat::__private::Content<'__de>,
-            ) -> ::core::result::Result<#value_ty, ::backwards_compat::__private::ContentError> {
-                let __d = ::backwards_compat::__private::ContentDeserializer::<
-                    ::backwards_compat::__private::ContentError,
-                >::new(__content);
-                match __tag {
-                    #(#cold_de_arms,)*
-                    #unknown_version_arm
-                }
-            }
-
-            #[cold]
-            #[inline(never)]
-            fn __bc_de_cold_entry<__D2>(
+            fn __bc_de_cold<__D2>(
                 __tag: #tag_param_ty,
                 __d: __D2,
             ) -> ::core::result::Result<#value_ty, __D2::Error>
             where
                 __D2: ::serde::Deserializer<'__de>,
             {
-                if Self::__bc_is_cold_tag(__tag) {
-                    let __content =
-                        <::backwards_compat::__private::Content<'__de> as ::serde::Deserialize<'__de>>::deserialize(__d)?;
-                    Self::__bc_de_cold(__tag, __content).map_err(::serde::de::Error::custom)
-                } else {
-                    match __tag {
-                        #unknown_version_arm
-                    }
+                match __tag {
+                    #(#cold_de_arms,)*
+                    #unknown_version_arm
                 }
             }
         });
         if warm_de_arms.is_empty() {
-            quote!(Self::__bc_de_cold_entry(__tag, __d))
+            quote!(Self::__bc_de_cold(__tag, __d))
         } else {
             quote! {
                 match __tag {
                     #(#warm_de_arms,)*
-                    _ => Self::__bc_de_cold_entry(__tag, __d),
+                    _ => Self::__bc_de_cold(__tag, __d),
                 }
-            }
-        }
-    } else {
-        quote! {
-            match __tag {
-                #(#warm_de_arms,)*
-                #unknown_version_arm
             }
         }
     };
@@ -1034,10 +999,8 @@ fn emit_visitor_body(
     // Adjacent-tagging streaming helper (AdjacentMapDispatch impl).
     let adjacent_dispatch_impl = content_field_opt.map_or_else(TokenStream::new, |content_field| {
         let mut warm_adj_arms = Vec::new();
+        let mut cold_adj_arms = Vec::new();
         for group in &merged_arms {
-            if group.de_cold {
-                continue;
-            }
             let cfg_tokens = cfg_attr(group.cfg);
             let pats: Vec<TokenStream> = group
                 .arms
@@ -1073,10 +1036,21 @@ fn emit_visitor_body(
                     }
                 },
             );
-            warm_adj_arms.push(arm_tokens);
+            if group.de_cold {
+                cold_adj_arms.push(arm_tokens);
+            } else {
+                warm_adj_arms.push(arm_tokens);
+            }
         }
 
-        let adj_body = if has_cold_tagged {
+        let adj_body = if cold_adj_arms.is_empty() {
+            quote! {
+                match __tag {
+                    #(#warm_adj_arms,)*
+                    #unknown_version_arm
+                }
+            }
+        } else {
             cold_visitor_methods.push(quote! {
                 #[cold]
                 #[inline(never)]
@@ -1087,16 +1061,9 @@ fn emit_visitor_body(
                 where
                     __M: ::serde::de::MapAccess<'__de>,
                 {
-                    if Self::__bc_is_cold_tag(__tag) {
-                        ::backwards_compat::__private::seek_adjacent_content(__map, #content_field)?;
-                        let __content = ::serde::de::MapAccess::next_value::<
-                            ::backwards_compat::__private::Content<'__de>,
-                        >(__map)?;
-                        Self::__bc_de_cold(__tag, __content).map_err(::serde::de::Error::custom)
-                    } else {
-                        match __tag {
-                            #unknown_version_arm
-                        }
+                    match __tag {
+                        #(#cold_adj_arms,)*
+                        #unknown_version_arm
                     }
                 }
             });
@@ -1108,13 +1075,6 @@ fn emit_visitor_body(
                         #(#warm_adj_arms,)*
                         _ => Self::__bc_de_adj_cold(__tag, __map),
                     }
-                }
-            }
-        } else {
-            quote! {
-                match __tag {
-                    #(#warm_adj_arms,)*
-                    #unknown_version_arm
                 }
             }
         };
@@ -1250,10 +1210,8 @@ fn emit_visitor_body(
             },
             |content_field| {
                 let mut warm_seq_arms = Vec::new();
+                let mut cold_seq_arms = Vec::new();
                 for group in &merged_arms {
-                    if group.de_cold {
-                        continue;
-                    }
                     let cfg_tokens = cfg_attr(group.cfg);
                     let pats: Vec<TokenStream> = group
                         .arms
@@ -1262,6 +1220,16 @@ fn emit_visitor_body(
                         .collect();
                     let tags: Vec<&VersionTag> = group.arms.iter().map(|&(_, tag)| tag).collect();
                     let wrap = wrap_merged_tagged_ok(&tags, version_mode, ctx.track_migrated);
+                    let exp_ident = if group.de_cold {
+                        quote!(__exp)
+                    } else {
+                        quote!(&self)
+                    };
+                    let seq_ref = if group.de_cold {
+                        quote!(__seq)
+                    } else {
+                        quote!(&mut __seq)
+                    };
                     let arm_tokens = group.arm_trait.map_or_else(
                         || {
                             let de_ty = group.de_ty;
@@ -1271,7 +1239,7 @@ fn emit_visitor_body(
                                 #(#pats)|* => {
                                     let ::core::option::Option::Some(__val) = __seq.next_element::<#de_ty>()? else {
                                         return ::core::result::Result::Err(
-                                            ::serde::de::Error::invalid_length(1, &self),
+                                            ::serde::de::Error::invalid_length(1, #exp_ident),
                                         );
                                     };
                                     #conv
@@ -1284,18 +1252,29 @@ fn emit_visitor_body(
                                 #cfg_tokens
                                 #(#pats)|* => {
                                     let __val = <#target_ty as #arm_trait<'__de>>::__bc_de_seq(
-                                        &mut __seq,
-                                        &self,
+                                        #seq_ref,
+                                        #exp_ident,
                                     )?;
                                     #wrap
                                 }
                             }
                         },
                     );
-                    warm_seq_arms.push(arm_tokens);
+                    if group.de_cold {
+                        cold_seq_arms.push(arm_tokens);
+                    } else {
+                        warm_seq_arms.push(arm_tokens);
+                    }
                 }
 
-                let seq_body = if has_cold_tagged {
+                let seq_body = if cold_seq_arms.is_empty() {
+                    quote! {
+                        match __tag {
+                            #(#warm_seq_arms,)*
+                            #unknown_version_arm
+                        }
+                    }
+                } else {
                     cold_visitor_methods.push(quote! {
                         #[cold]
                         #[inline(never)]
@@ -1307,19 +1286,9 @@ fn emit_visitor_body(
                         where
                             __A: ::serde::de::SeqAccess<'__de>,
                         {
-                            if Self::__bc_is_cold_tag(__tag) {
-                                let ::core::option::Option::Some(__content) =
-                                    __seq.next_element::<::backwards_compat::__private::Content<'__de>>()?
-                                else {
-                                    return ::core::result::Result::Err(
-                                        ::serde::de::Error::invalid_length(1, __exp),
-                                    );
-                                };
-                                Self::__bc_de_cold(__tag, __content).map_err(::serde::de::Error::custom)
-                            } else {
-                                match __tag {
-                                    #unknown_version_arm
-                                }
+                            match __tag {
+                                #(#cold_seq_arms,)*
+                                #unknown_version_arm
                             }
                         }
                     });
@@ -1331,13 +1300,6 @@ fn emit_visitor_body(
                                 #(#warm_seq_arms,)*
                                 _ => Self::__bc_de_seq_cold(__tag, &mut __seq, &self),
                             }
-                        }
-                    }
-                } else {
-                    quote! {
-                        match __tag {
-                            #(#warm_seq_arms,)*
-                            #unknown_version_arm
                         }
                     }
                 };

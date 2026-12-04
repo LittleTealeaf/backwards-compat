@@ -1939,17 +1939,17 @@ fn test_codegen_reverse_dag_ordering_and_cold_outlining() {
         .find("3u64 =>")
         .expect("3u64 arm in dispatch_tagged");
     let p_cold = dispatch_slice
-        .find("Self :: __bc_de_cold_entry")
+        .find("Self :: __bc_de_cold")
         .expect("single cold fallback in dispatch_tagged");
     assert!(
         p4 < p3 && p3 < p_cold,
-        "expected warm 4 -> 3 -> __bc_de_cold_entry order"
+        "expected warm 4 -> 3 -> __bc_de_cold order"
     );
 
-    // All cold arms live inside a single non-generic #[cold] #[inline(never)] fn __bc_de_cold on __BcVisitor
+    // All cold arms live inside a single #[cold] #[inline(never)] fn __bc_de_cold on __BcVisitor
     let cold_de_start = rendered
-        .find("# [cold] # [inline (never)] fn __bc_de_cold (")
-        .expect("single non-generic __bc_de_cold present");
+        .find("# [cold] # [inline (never)] fn __bc_de_cold <")
+        .expect("single __bc_de_cold present");
     let cold_de_slice = &rendered[cold_de_start..];
     let p2 = cold_de_slice.find("2u64 =>").expect("2u64 arm in __bc_de_cold");
     let p1 = cold_de_slice.find("1u64 =>").expect("1u64 arm in __bc_de_cold");
@@ -1958,7 +1958,7 @@ fn test_codegen_reverse_dag_ordering_and_cold_outlining() {
         "expected cold reverse-DAG 2 -> 1 order inside __bc_de_cold"
     );
     assert!(
-        !rendered.contains("__bc_de_cold_0") && !rendered.contains("__bc_de_cold_1"),
+        !rendered.contains("__bc_de_cold_"),
         "should not emit per-arm cold helpers"
     );
 
@@ -2036,11 +2036,11 @@ fn test_codegen_cold_on_current_marks_serialize_cold() {
         .find("1u64 =>")
         .expect("1u64 arm in dispatch_tagged");
     let p_cold = dispatch_slice
-        .find("Self :: __bc_de_cold_entry")
-        .expect("__bc_de_cold_entry fallback in dispatch_tagged");
+        .find("Self :: __bc_de_cold")
+        .expect("__bc_de_cold fallback in dispatch_tagged");
     assert!(p1 < p_cold, "warm v1 should precede cold fallback");
     let cold_de_start = rendered
-        .find("# [cold] # [inline (never)] fn __bc_de_cold (")
+        .find("# [cold] # [inline (never)] fn __bc_de_cold <")
         .expect("__bc_de_cold present");
     assert!(rendered[cold_de_start..].contains("2u64 =>"));
     // Default Serialize::serialize gets #[cold]
