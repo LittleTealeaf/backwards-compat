@@ -154,7 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf target/criterion "$RUNNER_TEMP/criterion-head"
-          cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 \
+          cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 0.5 --sample-size 300 \
             | tee target/bench_output.txt
           mv target/criterion "$RUNNER_TEMP/criterion-head"
 
@@ -165,7 +165,7 @@ jobs:
           set -euo pipefail
           rm -rf target/criterion "$RUNNER_TEMP/criterion-base"
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
-            cargo bench --manifest-path base-repo/Cargo.toml --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300
+            cargo bench --manifest-path base-repo/Cargo.toml --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 0.5 --sample-size 300
           mv target/criterion "$RUNNER_TEMP/criterion-base"
 
       - name: Restore Head Criterion Results
