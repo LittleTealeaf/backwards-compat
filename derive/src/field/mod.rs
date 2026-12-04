@@ -848,7 +848,13 @@ pub fn generate_field_helper(
             syn::parse_quote!(__S: ::serde::Serializer),
         );
         let ser_body = ser_core.body;
+        let ser_cold_attr = if input.serialize_cold {
+            quote!(#[cold])
+        } else {
+            TokenStream::new()
+        };
         let fns = quote! {
+            #ser_cold_attr
             fn serialize #ser_fn_impl_generics (
                 __value: &#field_ty,
                 __serializer: __S,

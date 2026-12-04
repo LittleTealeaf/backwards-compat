@@ -14,6 +14,7 @@
 
 mod adjacent;
 mod baseline;
+mod cold_versions;
 mod external;
 mod field_versioning;
 mod formats;
@@ -34,6 +35,7 @@ criterion_group!(
     migrations::bench,
     field_versioning::bench,
     rolling_deploys::bench,
+    cold_versions::bench,
     formats::bench,
 );
 criterion_main!(benches);

@@ -1834,6 +1834,95 @@ fn run_same_type_migrations() {
     );
 }
 
+// =============================================================================
+// 16. Cold version outlining (`cold`, `#[cold]`, `#[migrate(..., cold)]`, `#[serializable(..., cold)]`)
+// =============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ArchiveEntryV1 {
+    title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ArchiveEntryV2 {
+    title: String,
+    year: u16,
+}
+
+impl From<ArchiveEntryV1> for ArchiveEntryV2 {
+    fn from(v1: ArchiveEntryV1) -> Self {
+        Self {
+            title: v1.title,
+            year: 2020,
+        }
+    }
+}
+
+impl From<ArchiveEntryV2> for ArchiveEntry {
+    fn from(v2: ArchiveEntryV2) -> Self {
+        Self {
+            title: v2.title,
+            year: v2.year,
+            archived: false,
+        }
+    }
+}
+
+impl From<&ArchiveEntry> for ArchiveEntryV1 {
+    fn from(entry: &ArchiveEntry) -> Self {
+        Self {
+            title: entry.title.clone(),
+        }
+    }
+}
+
+#[backwards_compat(
+    cold,
+    tag = "version",
+    versions(
+        #[serializable(into, cold)]
+        1: ArchiveEntryV1,
+        #[migrate(from, cold)]
+        2: ArchiveEntryV2,
+        #[current]
+        3: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArchiveEntry {
+    title: String,
+    year: u16,
+    archived: bool,
+}
+
+fn run_cold_versions() {
+    let from_v1: ArchiveEntry =
+        serde_json::from_str(black_box(r#"{"version":1,"title":"legacy"}"#)).expect("cold ArchiveEntry v1");
+    assert_eq!(
+        black_box(&from_v1),
+        &ArchiveEntry {
+            title: "legacy".to_owned(),
+            year: 2020,
+            archived: false,
+        },
+        "cold v1 ArchiveEntry must migrate to v3"
+    );
+
+    let as_v1 = black_box(serde_json::to_string(&from_v1.as_version(1)).expect("cold as_version(1)"));
+    assert!(
+        as_v1.contains(r#""version":1"#),
+        "cold as_version(1) must emit v1 tag"
+    );
+
+    let encoded = black_box(serde_json::to_string(&from_v1).expect("serialize ArchiveEntry v3"));
+    let roundtrip: ArchiveEntry = serde_json::from_str(black_box(&encoded)).expect("hot ArchiveEntry v3");
+    assert_eq!(
+        black_box(&roundtrip),
+        &from_v1,
+        "hot ArchiveEntry v3 roundtrip must preserve value"
+    );
+}
+
 fn main() {
     run_core_struct_versioning();
     run_dag_and_migration_modes();
@@ -1850,4 +1939,5 @@ fn main() {
     run_streaming_vs_out_of_order();
     run_schemars_integration();
     run_same_type_migrations();
+    run_cold_versions();
 }

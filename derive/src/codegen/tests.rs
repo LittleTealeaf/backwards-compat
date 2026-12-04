@@ -785,7 +785,7 @@ fn test_generate_backwards_compat_tagging_consts_and_version_matching() {
     assert!(int_str.contains(
         "visit_internal_map :: < :: backwards_compat :: __private :: IntTagMode , Self , __A > (__map , \"v\" ,)"
     ));
-    assert!(int_str.contains("match __tag { 1u64 =>"));
+    assert!(int_str.contains("match __tag { 2u64 =>"));
 
     // Str mode with adjacent content
     let str_input = parse_test_input(quote! {
@@ -806,7 +806,7 @@ fn test_generate_backwards_compat_tagging_consts_and_version_matching() {
             "__seq . next_element :: < :: backwards_compat :: __private :: StrTag < '__de > > () ?"
         )
     );
-    assert!(str_str.contains("match __tag { \"a\" =>"));
+    assert!(str_str.contains("match __tag { \"b\" =>"));
 
     // External mode
     let ext_input = parse_test_input(quote! {
@@ -1896,4 +1896,102 @@ fn test_emit_duplicate_type_inheritance_deprecation_warnings() {
     assert!(!pipe_rendered.contains("__bc_deprecated_legacy_attr_"));
     assert!(!pipe_rendered.contains("deprecated"));
     syn::parse2::<syn::File>(pipe_gen).unwrap();
+}
+
+#[test]
+fn test_codegen_reverse_dag_ordering_and_cold_outlining() {
+    // Linear 4-version history: 1 & 2 cold, 3 warm, 4 current.
+    // Match order must be: 4 -> 3 -> 2 -> 1.
+    // Migration suffix v3 -> TargetModel is shared with warm v3 (NOT #[cold]),
+    // while v2 -> v3 and v1 -> v2 are exclusive to cold versions (#[cold]).
+    let input = parse_test_input(quote! {
+        tag = "version",
+        versions(
+            #[cold] #[serializable] 1: V1,
+            #[cold] 2: V2,
+            #[serializable] 3: V3,
+            #[current] 4: V4,
+        )
+    });
+    let generated = generate_for_test(&input, SelfWireMode::Disallowed, None).unwrap();
+    let rendered = generated.to_string();
+    syn::parse2::<syn::File>(generated).unwrap();
+
+    let match_start = rendered
+        .find("fn dispatch_tagged")
+        .expect("dispatch_tagged present");
+    let dispatch_slice = &rendered[match_start..];
+    let p4 = dispatch_slice.find("4u64 =>").expect("4u64 arm");
+    let p3 = dispatch_slice.find("3u64 =>").expect("3u64 arm");
+    let p2 = dispatch_slice.find("2u64 =>").expect("2u64 arm");
+    let p1 = dispatch_slice.find("1u64 =>").expect("1u64 arm");
+    assert!(p4 < p3 && p3 < p2 && p2 < p1, "expected 4 -> 3 -> 2 -> 1 order");
+
+    // Cold arms call outlined #[cold] #[inline(never)] helpers on __BcVisitor
+    assert!(rendered.contains("# [cold] # [inline (never)] fn __bc_de_cold_"));
+    // Cold serializable arm calls outlined #[cold] #[inline(never)] helper function
+    assert!(rendered.contains("# [cold] # [inline (never)] # [allow (dead_code , reason = \"internal cold serialization helper\")] fn __bc_ser_cold_"));
+    // Cold-only migration helpers are marked #[cold], shared warm suffix is NOT
+    assert!(rendered.contains(
+        "# [cold] # [allow (dead_code , reason = \"internal migration helper\")] fn __bc_migrate_"
+    ));
+    // At least one warm migration helper (v3 -> TargetModel) has no #[cold]
+    assert!(rendered.contains("fn __bc_migrate_0"));
+    assert!(!rendered.contains(
+        "# [cold] # [allow (dead_code , reason = \"internal migration helper\")] fn __bc_migrate_0"
+    ));
+}
+
+#[test]
+fn test_codegen_external_cold_preserves_wire_indices_and_reorders_str() {
+    let input = parse_test_input(quote! {
+        external,
+        cold,
+        versions(
+            1: V1,
+            2: V2,
+            #[current] 3: V3,
+        )
+    });
+    let generated = generate_for_test(&input, SelfWireMode::Disallowed, None).unwrap();
+    let rendered = generated.to_string();
+    syn::parse2::<syn::File>(generated).unwrap();
+
+    // Wire variant list MUST remain in declaration order ("1", "2", "3")
+    assert!(
+        rendered.contains("const __VARIANTS : & 'static [& 'static str] = & [\"1\" , \"2\" , \"3\" ,] ;")
+    );
+    // from_str checks "3" (current) first, then cold "2", then cold "1"
+    let from_str_pos = rendered.find("fn from_str").expect("from_str present");
+    let from_str_slice = &rendered[from_str_pos..];
+    let s3 = from_str_slice.find("\"3\" =>").expect("\"3\" arm");
+    let s2 = from_str_slice.find("\"2\" =>").expect("\"2\" arm");
+    let s1 = from_str_slice.find("\"1\" =>").expect("\"1\" arm");
+    assert!(s3 < s2 && s2 < s1, "expected external from_str order 3 -> 2 -> 1");
+    assert!(rendered.contains("# [cold] # [inline (never)] fn __bc_de_ext_cold_"));
+}
+
+#[test]
+fn test_codegen_cold_on_current_marks_serialize_cold() {
+    let input = parse_test_input(quote! {
+        tag = "version",
+        versions(
+            1: V1,
+            #[cold] #[current] 2: V2,
+        )
+    });
+    let generated = generate_for_test(&input, SelfWireMode::Disallowed, None).unwrap();
+    let rendered = generated.to_string();
+    syn::parse2::<syn::File>(generated).unwrap();
+
+    // Warm v1 comes before cold #[current] v2 in dispatch_tagged
+    let match_start = rendered
+        .find("fn dispatch_tagged")
+        .expect("dispatch_tagged present");
+    let dispatch_slice = &rendered[match_start..];
+    let p1 = dispatch_slice.find("1u64 =>").expect("1u64 arm");
+    let p2 = dispatch_slice.find("2u64 =>").expect("2u64 arm");
+    assert!(p1 < p2, "warm v1 should precede cold current v2");
+    // Default Serialize::serialize gets #[cold]
+    assert!(rendered.contains("# [cold] fn serialize < __S >"));
 }

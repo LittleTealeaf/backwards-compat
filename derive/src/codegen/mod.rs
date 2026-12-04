@@ -343,8 +343,14 @@ pub fn generate_backwards_compat(
         )?;
         let serialize_stmt = ser_core.body;
         let ser_where_clause = ser_core.where_clause;
+        let ser_cold_attr = if input.serialize_cold {
+            quote!(#[cold])
+        } else {
+            TokenStream::new()
+        };
         let serialize_impl = quote! {
             impl #impl_generics ::serde::Serialize for #target_ty #ser_where_clause {
+                #ser_cold_attr
                 fn serialize<__S>(&self, __serializer: __S) -> ::core::result::Result<__S::Ok, __S::Error>
                 where
                     __S: ::serde::Serializer,
