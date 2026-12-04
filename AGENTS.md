@@ -23,23 +23,19 @@ When trading off runtime speed against compiled binary size in `backwards-compat
 2. **Prior & serializable versions**: Deserializing historical/untagged versions, and serializing/deserializing versions marked `#[serialize]` / `#[serializable]` for rolling deploys and versioned APIs.
 3. **Compiled binary code size (`.text`)**: Minimize monomorphization bloat across `(models × versions × formats)` without regressing priorities 1–2 (e.g., erase per-model/per-payload generics from shared scanners and error formatters, use a single concrete error type inside `ContentDeserializer` / `ContentRefDeserializer`, outline cold buffered/error paths with `#[cold] #[inline(never)]`, and avoid unnecessary `#[inline]` or forwarding wrapper types).
 
-### Standardized Feature Examples, Binary Size Tracking, & Benchmarks
+### Domain Examples, Binary Size Tracking, & Benchmarks
 
-- `examples/` contains a standardized set of focused feature examples alongside `examples/full_features.rs` (the all-in-one showcase and multi-format canary):
-  - `baseline_serde`: plain `serde` + `serde_json` control floor (canonical 5-field `Config` shape)
-  - `internal_tagging`: internal tagging (`tag = "version"`), sequential `From`, string tags, `|` aliases
-  - `adjacent_tagging`: adjacent tagging (`tag` + `content`), enums, tuple structs, unit structs
-  - `external_tagging`: external tagging (`external`) with a non-self-describing binary format (`postcard`)
-  - `untagged_fallback`: unversioned (`_`) fallbacks, multi-`_` probing, `1 | _: Self`
-  - `migrations_dag`: explicit DAG hops (`=>`), `try_from`, `with`/`try_with`, same-type `Self => Self`, `Migrated<T>`
-  - `field_versioning`: standalone, combined container+field, and enum-variant field-level versioning
-  - `rolling_deploys`: `#[serialize(...)]`, `#[serializable(...)]` (`as_version`), `via = Proxy`, one-way toggles
-  - `schemars_schema`: optional `schemars` JSON Schema generation (`required-features = ["schemars"]`)
-  - `full_features`: all features combined plus multi-format monomorphization
-- `benches/serde_bench/` (one module per feature axis under a single `serde_bench` binary) mirrors the runtime axes of this matrix (`baseline/json`, `internal/json`, `adjacent/json`, `external/postcard`, `untagged/json`, `migrations/json`, `field_versioning/json`, `rolling_deploys/json`, and `formats`) using the same canonical 5-field `Config` shape so binary-size and runtime overhead can be compared apples-to-apples against `baseline_serde`.
+- `examples/` contains six realistic, multi-version domain examples that collectively exercise every `backwards-compat` feature across varying DAG complexities, migration modes, serialization requirements, and wire formats:
+  - `app_config`: CLI/desktop config — internal integer tags, multi-`_` unversioned fallback probing, linear `From` chain, per-version `#[cold]`, `Migrated<T>`, `BackwardsCompat` metadata, optional `schemars`, JSON/JSON5/TOML/YAML
+  - `billing_invoice`: multi-region billing — internal string tags, `|` aliases, branching/merging DAG (`=>`), `try_from`, `try_with`, `with`, same-type `Self => Self`, container-level `cold`, standalone & combined field-level versioning, JSON/MessagePack/BSON
+  - `webhook_events`: SaaS event bus — adjacent tagging, `enum` domain models, enum-variant field versioning, generics (`EventEnvelope<T>`), lifetimes (`EventNote<'a>`), tuple (`1 | _: Self`) & unit structs, `#[cfg(...)]`-gated versions, optional `schemars`, JSON/RON/CBOR
+  - `rolling_api`: zero-downtime rolling deploy API — `#[serialize]` pinned to non-current version, runtime `#[serializable]` (`as_version`, `try_with`, borrowed zero-clone `From<&T>`), `via = Proxy`, one-way `serialize = false` / `deserialize = false`, JSON/FlexBuffers/URL-encoded
+  - `iot_telemetry`: embedded IoT protocol — external tagging (`external`), non-self-describing binary formats (`postcard`, `bitcode`), shortcut DAG hops, `try_from`, per-version `#[cold]`, `#[serializable(with = ...)]` gateway downgrade, `Migrated<T>`
+  - `game_save`: RPG save-file showcase — string tags + aliases + untagged alpha fallback, 6-schema branching DAG, nested adjacent-tagged enum items + field-level versioned stats, `#[cold]`, `try_with`, cross-play `as_version`, `Migrated<T>`, optional `schemars`, JSON/RON/MessagePack/CBOR
+- `benches/serde_bench/` mirrors these six domain workloads under a single `serde_bench` Criterion binary (`app_config`, `billing_invoice`, `webhook_events`, `rolling_api`, `iot_telemetry`, `game_save`).
 - Whenever any new feature, macro parameter/attribute, tagging strategy, migration mode, trait/method, or Cargo feature is added to `backwards-compat`:
-  - Update **both** `examples/full_features.rs` and the matching focused example (or add a new focused example if it introduces a new orthogonal codegen axis), routing inputs and outputs through `core::hint::black_box` so release builds do not dead-code-eliminate generated code.
-  - If the feature affects a runtime serialization/deserialization path, add or update the corresponding module in `benches/serde_bench/`.
+  - Update the most fitting domain example(s) (routing inputs and outputs through `core::hint::black_box` so release builds do not dead-code-eliminate generated code).
+  - If the feature affects a runtime serialization/deserialization path, update the corresponding module in `benches/serde_bench/`.
 - Before finishing changes, verify that all examples and benchmarks build cleanly under default features (`cargo check --workspace --all-targets`) and all features (`cargo build --release --examples --all-features`), and that the modified examples run cleanly (`cargo run --example <name> --all-features`).
 
 ## Preferred Tools
@@ -233,7 +229,7 @@ pub fn calculate_total(items: &[Item], tax_rate: f64) -> Result<f64, Calculation
 - [ ] No compiler warnings (`cargo build`)
 - [ ] Clippy passes (`cargo clippy -- -D warnings`)
 - [ ] Code is formatted (`cargo fmt --check`)
-- [ ] If new features were added, `examples/full_features.rs`, the relevant focused example, and (if runtime-relevant) `benches/serde_bench/` are updated and verified (`cargo build --release --examples --all-features` and `cargo run --example <name> --all-features`)
+- [ ] If new features were added, the relevant domain example(s) and (if runtime-relevant) `benches/serde_bench/` are updated and verified (`cargo build --release --examples --all-features` and `cargo run --example <name> --all-features`)
 - [ ] If the project creates a Python package and Rust code is touched, rebuild the Python package (`source .venv/bin/activate && maturin develop --release --features python`)
 - [ ] If the project creates a WASM package and Rust code is touched, rebuild the WASM package (`wasm-pack build --target web --out-dir web/pkg`)
 - [ ] All public items have doc comments

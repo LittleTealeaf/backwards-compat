@@ -437,17 +437,12 @@ jobs:
         uses: LittleTealeaf/github-actions/binary-size@350dcdcaab33a65d134413624b870867ebf13979 # v1.1.0
         with:
           binary-paths: |
-            target/release/examples/baseline_serde
-            target/release/examples/internal_tagging
-            target/release/examples/adjacent_tagging
-            target/release/examples/external_tagging
-            target/release/examples/untagged_fallback
-            target/release/examples/migrations_dag
-            target/release/examples/migrations_dag_cold
-            target/release/examples/field_versioning
-            target/release/examples/rolling_deploys
-            target/release/examples/schemars_schema
-            target/release/examples/full_features
+            target/release/examples/app_config
+            target/release/examples/billing_invoice
+            target/release/examples/webhook_events
+            target/release/examples/rolling_api
+            target/release/examples/iot_telemetry
+            target/release/examples/game_save
           target-label: linux-x86_64
           cache-prefix: binary-size-linux
           default-branch: master
