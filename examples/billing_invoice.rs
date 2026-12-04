@@ -145,7 +145,7 @@ pub struct Invoice {
     id: String,
     amount_minor: u64,
     currency: String,
-    #[backwards_compat(tag = "v", versions(1: TaxProfileV1, #[current] 2: TaxProfile))]
+    #[backwards_compat(tag = "v", cold, versions(1: TaxProfileV1, #[current] 2: TaxProfile))]
     tax: TaxProfile,
     normalized: bool,
 }
