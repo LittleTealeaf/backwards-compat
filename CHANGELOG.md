@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.3.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.2.1...v4.3.0) (2026-12-04)
+
+
+### Features
+
+* support same-type with/try_with migrations and strict multi-row type targeting ([#99](https://github.com/LittleTealeaf/backwards-compat/issues/99)) ([17dd340](https://github.com/LittleTealeaf/backwards-compat/commit/17dd340c2063990c0ef4941547e23c43c42827e7))
+
 ## [4.2.1](https://github.com/LittleTealeaf/backwards-compat/compare/v4.2.0...v4.2.1) (2026-11-29)
 
 
