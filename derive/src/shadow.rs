@@ -3,23 +3,58 @@ use crate::is_forwarded_attr;
 #[cfg(feature = "schemars")]
 use crate::{field_has_schemars_with, schemars_attrs_have_crate};
 
+/// Internal-tagging specification for embedding the version tag directly in `__<T>BorrowedWire`.
+#[derive(Debug, Clone, Copy)]
+pub struct InternalTagSpec<'a> {
+    /// Wire field name of the internal version tag (e.g. `"version"` or `"schema"`).
+    pub tag_field: &'a str,
+    /// `true` for string tags (`&'static str`), `false` for integer tags (`u64`).
+    pub is_string_tag: bool,
+}
+
 /// Configuration flags controlling which shadow wire types and derives are emitted.
 #[derive(Debug, Clone, Copy)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent shadow wire generation flags"
 )]
-pub struct ShadowWireOptions {
+pub struct ShadowWireOptions<'a> {
     /// Whether to emit the borrowed shadow type (`__<T>BorrowedWire`) for `Serialize`.
     pub serialize: bool,
     /// Whether to emit `Deserialize` support and `From` conversion for `__<T>ShadowWire`.
     pub deserialize: bool,
     /// Whether to emit `JsonSchema` support on `__<T>ShadowWire` (when the `schemars` feature is enabled).
     pub derive_json_schema: bool,
+    /// When set for an internally-tagged named struct, embeds the version tag as the first field
+    /// of `__<T>BorrowedWire` so serialization bypasses `FlatStructSerializer`.
+    pub internal_tag: Option<InternalTagSpec<'a>>,
+}
+
+fn serde_attrs_contain_any(attrs: &[syn::Attribute], keys: &[&str]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("serde") {
+            return false;
+        }
+        let mut found = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if keys.iter().any(|k| meta.path.is_ident(k)) {
+                found = true;
+            }
+            if meta.input.peek(syn::Token![=]) {
+                let _: syn::Expr = meta.value()?.parse()?;
+            } else if meta.input.peek(syn::token::Paren) {
+                let content;
+                syn::parenthesized!(content in meta.input);
+                let _: proc_macro2::TokenStream = content.parse()?;
+            }
+            Ok(())
+        });
+        found
+    })
 }
 
 fn build_owned_shadow_attrs(
-    opts: ShadowWireOptions,
+    opts: ShadowWireOptions<'_>,
     preserved_attrs: &[syn::Attribute],
 ) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     #[cfg(not(feature = "schemars"))]
@@ -61,6 +96,7 @@ pub struct BuiltShadowWire {
     pub construct_borrowed: proc_macro2::TokenStream,
     pub shadow_tokens: proc_macro2::TokenStream,
     pub is_unit_struct: bool,
+    pub direct_internal_tag: bool,
 }
 
 pub fn build_borrowed_generics(
@@ -145,7 +181,7 @@ pub fn should_mark_transparent(item_struct: &syn::ItemStruct) -> bool {
 pub fn build_struct_shadow_wire(
     item_struct: &syn::ItemStruct,
     field_specs: &[field::FieldCompatSpec],
-    opts: ShadowWireOptions,
+    opts: ShadowWireOptions<'_>,
 ) -> BuiltShadowWire {
     let emit_owned = opts.deserialize || (cfg!(feature = "schemars") && opts.derive_json_schema);
 
@@ -257,11 +293,14 @@ pub fn build_struct_shadow_wire(
 
     let has_fields = !item_struct.fields.is_empty() && !matches!(item_struct.fields, syn::Fields::Unit);
 
-    let (borrowed_struct_def, construct_borrowed, borrowed_ty_in_helper) = if !opts.serialize {
+    let (borrowed_struct_def, construct_borrowed, borrowed_ty_in_helper, direct_internal_tag) = if !opts
+        .serialize
+    {
         (
             proc_macro2::TokenStream::new(),
             proc_macro2::TokenStream::new(),
             proc_macro2::TokenStream::new(),
+            false,
         )
     } else if has_fields {
         let (borrowed_generics, ty_in_helper) = build_borrowed_generics(generics, &borrowed_ident);
@@ -271,6 +310,47 @@ pub fn build_struct_shadow_wire(
             syn::Fields::Named(named) => {
                 let mut borrowed_named = Vec::new();
                 let mut field_idents = Vec::new();
+                let can_embed_tag = opts.internal_tag.is_some()
+                    && !serde_attrs_contain_any(&preserved_attrs, &["transparent", "into", "remote"])
+                    && !named.named.iter().any(|f| {
+                        f.ident
+                            .as_ref()
+                            .is_some_and(|id| id == "__bc_internal_version_tag")
+                    });
+
+                let (tag_field_def, tag_field_init, rename_attr) =
+                    if can_embed_tag && let Some(tag_spec) = opts.internal_tag {
+                        let tag_field = tag_spec.tag_field;
+                        let tag_ty = if tag_spec.is_string_tag {
+                            quote::quote!(&'static str)
+                        } else {
+                            quote::quote!(u64)
+                        };
+                        let rename = if serde_attrs_contain_any(&preserved_attrs, &["rename"]) {
+                            proc_macro2::TokenStream::new()
+                        } else {
+                            let raw_name = target_ident.to_string();
+                            let clean_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+                            quote::quote!(#[serde(rename = #clean_name)])
+                        };
+                        (
+                            quote::quote! {
+                                #[serde(rename = #tag_field)]
+                                __bc_internal_version_tag: #tag_ty,
+                            },
+                            quote::quote! {
+                                __bc_internal_version_tag: __bc_tag,
+                            },
+                            rename,
+                        )
+                    } else {
+                        (
+                            proc_macro2::TokenStream::new(),
+                            proc_macro2::TokenStream::new(),
+                            proc_macro2::TokenStream::new(),
+                        )
+                    };
+
                 for (i, f) in named.named.iter().enumerate() {
                     let mut field_attrs: Vec<_> =
                         f.attrs.iter().filter(|a| is_forwarded_attr(a)).cloned().collect();
@@ -292,15 +372,20 @@ pub fn build_struct_shadow_wire(
                     #[allow(non_camel_case_types, dead_code, missing_debug_implementations)]
                     #[doc(hidden)]
                     #[derive(::serde::Serialize)]
+                    #rename_attr
                     #(#preserved_attrs)*
                     struct #borrowed_ident #borrowed_impl_generics #borrowed_where_clause {
+                        #tag_field_def
                         #(#borrowed_named,)*
                     }
                 };
                 let c_borrowed = quote::quote! {
-                    #borrowed_ident { #( #field_idents: &self.#field_idents ),* }
+                    #borrowed_ident {
+                        #tag_field_init
+                        #( #field_idents: &self.#field_idents ),*
+                    }
                 };
-                (s_def, c_borrowed, ty_in_helper)
+                (s_def, c_borrowed, ty_in_helper, can_embed_tag)
             }
             syn::Fields::Unnamed(unnamed) => {
                 let mut borrowed_unnamed = Vec::new();
@@ -330,7 +415,7 @@ pub fn build_struct_shadow_wire(
                 let c_borrowed = quote::quote! {
                     #borrowed_ident ( #( &self.#indices ),* )
                 };
-                (s_def, c_borrowed, ty_in_helper)
+                (s_def, c_borrowed, ty_in_helper, false)
             }
             syn::Fields::Unit => unreachable!(),
         }
@@ -346,7 +431,7 @@ pub fn build_struct_shadow_wire(
             #borrowed_ident
         };
         let ty_in_helper = quote::quote!(#borrowed_ident #ty_generics);
-        (s_def, c_borrowed, ty_in_helper)
+        (s_def, c_borrowed, ty_in_helper, false)
     };
 
     let shadow_tokens = quote::quote! {
@@ -362,13 +447,14 @@ pub fn build_struct_shadow_wire(
         construct_borrowed,
         shadow_tokens,
         is_unit_struct: matches!(item_struct.fields, syn::Fields::Unit),
+        direct_internal_tag,
     }
 }
 
 pub fn build_enum_shadow_wire(
     item_enum: &syn::ItemEnum,
     field_specs: &[field::FieldCompatSpec],
-    opts: ShadowWireOptions,
+    opts: ShadowWireOptions<'_>,
 ) -> BuiltShadowWire {
     let emit_owned = opts.deserialize || (cfg!(feature = "schemars") && opts.derive_json_schema);
 
@@ -627,5 +713,6 @@ pub fn build_enum_shadow_wire(
         construct_borrowed,
         shadow_tokens,
         is_unit_struct: false,
+        direct_internal_tag: false,
     }
 }

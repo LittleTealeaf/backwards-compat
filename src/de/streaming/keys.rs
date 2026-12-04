@@ -113,6 +113,7 @@ impl<'de> Visitor<'de> for InternalKeyVisitor<'_, 'de> {
         Ok(InternalKeyResult::Other(Content::Char(v)))
     }
 
+    #[inline]
     fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -124,6 +125,7 @@ impl<'de> Visitor<'de> for InternalKeyVisitor<'_, 'de> {
         }
     }
 
+    #[inline]
     fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
         if v == self.tag {
             Ok(InternalKeyResult::Tag)
@@ -132,6 +134,7 @@ impl<'de> Visitor<'de> for InternalKeyVisitor<'_, 'de> {
         }
     }
 
+    #[inline]
     fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
         if v == self.tag {
             Ok(InternalKeyResult::Tag)
@@ -395,6 +398,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
         })
     }
 
+    #[inline]
     fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -410,6 +414,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
         }
     }
 
+    #[inline]
     fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
         if v == self.tag {
             Ok(AdjacentKeyResult::Tag)
@@ -422,6 +427,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
         }
     }
 
+    #[inline]
     fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
         if v == self.tag {
             Ok(AdjacentKeyResult::Tag)

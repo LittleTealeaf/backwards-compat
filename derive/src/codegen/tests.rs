@@ -105,6 +105,7 @@ fn test_generate_backwards_compat_target_is_wire_with_shadow() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
     let generated = generate_for_test(&input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
     let rendered = generated.to_string();
@@ -351,6 +352,7 @@ fn test_generate_backwards_compat_gated_untagged_self_with_shadow() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     let generated = generate_for_test(&input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
@@ -462,6 +464,7 @@ fn test_generate_backwards_compat_serialize_helper_variants() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire),
         construct_borrowed: quote!(TargetModelBorrowedWire),
         is_unit_struct: true,
+        direct_internal_tag: false,
     };
     let unit_gen = generate_for_test(&unit_input, SelfWireMode::Shadow(&unit_shadow), None).unwrap();
     let unit_rendered = unit_gen.to_string();
@@ -529,6 +532,7 @@ fn test_generate_backwards_compat_one_step_with_fn_in_match_arm() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     // Infallible 1-step #[with(convert_v1)]
@@ -658,6 +662,7 @@ fn test_generate_backwards_compat_explicit_self_uses_shadow_without_duplicate() 
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     let generated = generate_for_test(&input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
@@ -698,6 +703,7 @@ fn test_generate_backwards_compat_dump_string_shadow_and_missing_shadow_guards()
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
     let str_gen = generate_for_test(&str_shadow_input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
     let str_rendered = str_gen.to_string();
@@ -841,6 +847,7 @@ fn test_generate_backwards_compat_serialize_and_serializable_arms() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     let input = parse_test_input(quote! {
@@ -918,6 +925,7 @@ fn test_generate_backwards_compat_schemars_internal_and_adjacent() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
     let dag_plan = resolve_dag(&internal).unwrap();
     let generated = generate_backwards_compat(
@@ -1094,6 +1102,7 @@ fn test_generate_backwards_compat_schemars_with_serialize_or_deserialize_false()
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     // serialize = false with JsonSchema
@@ -1155,6 +1164,7 @@ fn test_generate_backwards_compat_deserialize_false_unconditional_before_cfg_not
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     // Internal tagging
@@ -1392,7 +1402,8 @@ fn test_merged_tagged_arms_internal_int_and_str() {
             .count(),
         1
     );
-    assert_eq!(int_mig_str.matches("match __tag").count(), 1);
+    // 1 match __tag in dispatch_tagged + 1 in check_tag
+    assert_eq!(int_mig_str.matches("match __tag").count(), 2);
     syn::parse2::<syn::File>(generate_for_test(&int_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 
     // Str mode: pipe-combined + identical separate non-adjacent row
@@ -1448,8 +1459,8 @@ fn test_merged_tagged_arms_internal_int_and_str() {
             .count(),
         1
     );
-    // 1 outer match __tag + 1 inner match __tag for the merged arm; single-tag arms have no inner match
-    assert_eq!(str_mig_str.matches("match __tag").count(), 2);
+    // 1 outer match __tag in dispatch_tagged + 1 in check_tag + 1 inner match __tag for the merged arm
+    assert_eq!(str_mig_str.matches("match __tag").count(), 3);
     syn::parse2::<syn::File>(generate_for_test(&str_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 }
 
@@ -1471,8 +1482,8 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     let int_plain =
         generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, false).unwrap();
     let int_plain_str = int_plain.base_body.to_string();
-    // Merged across dispatch_tagged, dispatch_adjacent_streaming, and visit_seq
-    assert_eq!(int_plain_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
+    // Merged across dispatch_tagged, check_tag, dispatch_adjacent_streaming, and visit_seq
+    assert_eq!(int_plain_str.matches("1u64 | 10u64 | 20u64 =>").count(), 4);
     assert_eq!(
         int_plain_str
             .matches("< ModelV1 as :: serde :: Deserialize < '__de >> :: deserialize (__d) ?")
@@ -1495,7 +1506,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
 
     let int_mig = generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, true).unwrap();
     let int_mig_str = int_mig.base_body.to_string();
-    assert_eq!(int_mig_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
+    assert_eq!(int_mig_str.matches("1u64 | 10u64 | 20u64 =>").count(), 4);
     assert_eq!(
         int_mig_str
             .matches("source_version : :: core :: option :: Option :: Some (__tag)")
@@ -1514,7 +1525,8 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
             .count(),
         3
     );
-    assert_eq!(int_mig_str.matches("match __tag").count(), 3);
+    // 3 dispatch sites + 1 check_tag
+    assert_eq!(int_mig_str.matches("match __tag").count(), 4);
     syn::parse2::<syn::File>(generate_for_test(&int_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 
     // Str mode adjacent tagging
@@ -1533,7 +1545,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     let str_plain =
         generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, false).unwrap();
     let str_plain_str = str_plain.base_body.to_string();
-    assert_eq!(str_plain_str.matches("\"v1\" | \"1.0\" | \"1.1\" =>").count(), 3);
+    assert_eq!(str_plain_str.matches("\"v1\" | \"1.0\" | \"1.1\" =>").count(), 4);
     assert_eq!(
         str_plain_str
             .matches(":: serde :: de :: MapAccess :: next_value :: < ModelV1 > (__map) ?")
@@ -1570,8 +1582,8 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
             .count(),
         3
     );
-    // 3 outer match __tag + 3 inner match __tag (1 per dispatch site); none for single-tag arms
-    assert_eq!(str_mig_str.matches("match __tag").count(), 6);
+    // 3 outer match __tag + 1 check_tag + 3 inner match __tag (1 per dispatch site); none for single-tag arms
+    assert_eq!(str_mig_str.matches("match __tag").count(), 7);
     syn::parse2::<syn::File>(generate_for_test(&str_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 }
 
@@ -1758,7 +1770,7 @@ fn test_generic_cfg_arm_trait_deduplication_and_separation() {
         adj_body
             .matches("# [cfg (feature = \"v1\")] 1u64 | 10u64 =>")
             .count(),
-        3
+        4
     );
     syn::parse2::<syn::File>(generate_for_test(&shared_adj, SelfWireMode::Disallowed, None).unwrap())
         .unwrap();
@@ -1884,6 +1896,7 @@ fn test_emit_duplicate_type_inheritance_deprecation_warnings() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
     let pipe_input = parse_test_input(quote! {
         versions = [
@@ -1928,17 +1941,17 @@ fn test_codegen_reverse_dag_ordering_and_cold_outlining() {
         .find("3u64 =>")
         .expect("3u64 arm in dispatch_tagged");
     let p_cold = dispatch_slice
-        .find("Self :: __bc_de_cold")
+        .find("Self :: __bc_de_cold_entry")
         .expect("single cold fallback in dispatch_tagged");
     assert!(
         p4 < p3 && p3 < p_cold,
-        "expected warm 4 -> 3 -> __bc_de_cold order"
+        "expected warm 4 -> 3 -> __bc_de_cold_entry order"
     );
 
-    // All cold arms live inside a single #[cold] #[inline(never)] fn __bc_de_cold on __BcVisitor
+    // All cold arms live inside a single non-generic #[cold] #[inline(never)] fn __bc_de_cold on __BcVisitor
     let cold_de_start = rendered
-        .find("# [cold] # [inline (never)] fn __bc_de_cold <")
-        .expect("single __bc_de_cold present");
+        .find("# [cold] # [inline (never)] fn __bc_de_cold (")
+        .expect("single non-generic __bc_de_cold present");
     let cold_de_slice = &rendered[cold_de_start..];
     let p2 = cold_de_slice.find("2u64 =>").expect("2u64 arm in __bc_de_cold");
     let p1 = cold_de_slice.find("1u64 =>").expect("1u64 arm in __bc_de_cold");
@@ -1947,7 +1960,7 @@ fn test_codegen_reverse_dag_ordering_and_cold_outlining() {
         "expected cold reverse-DAG 2 -> 1 order inside __bc_de_cold"
     );
     assert!(
-        !rendered.contains("__bc_de_cold_"),
+        !rendered.contains("__bc_de_cold_0") && !rendered.contains("__bc_de_cold_1"),
         "should not emit per-arm cold helpers"
     );
 
@@ -2025,11 +2038,11 @@ fn test_codegen_cold_on_current_marks_serialize_cold() {
         .find("1u64 =>")
         .expect("1u64 arm in dispatch_tagged");
     let p_cold = dispatch_slice
-        .find("Self :: __bc_de_cold")
-        .expect("__bc_de_cold fallback in dispatch_tagged");
+        .find("Self :: __bc_de_cold_entry")
+        .expect("__bc_de_cold_entry fallback in dispatch_tagged");
     assert!(p1 < p_cold, "warm v1 should precede cold fallback");
     let cold_de_start = rendered
-        .find("# [cold] # [inline (never)] fn __bc_de_cold <")
+        .find("# [cold] # [inline (never)] fn __bc_de_cold (")
         .expect("__bc_de_cold present");
     assert!(rendered[cold_de_start..].contains("2u64 =>"));
     // Default Serialize::serialize gets #[cold]

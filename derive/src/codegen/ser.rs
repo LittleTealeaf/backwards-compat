@@ -169,10 +169,27 @@ pub fn generate_serialize_core(
                     SelfWireMode::Shadow(info) => {
                         let construct_borrowed = &info.construct_borrowed;
                         let ty_in_helper = &info.borrowed_ty_in_helper;
-                        let ser_call = emit_ser_expr(quote!(&latest));
-                        let s = quote! {
-                            let latest = #construct_borrowed;
-                            #ser_call
+                        let s = if info.direct_internal_tag {
+                            let tag_lit = match &input.serialize_version {
+                                VersionTag::Int(n) => quote!(#n),
+                                VersionTag::String(s) => quote!(#s),
+                                VersionTag::Untagged => {
+                                    unreachable!(
+                                        "direct_internal_tag disabled for untagged serialize_version"
+                                    )
+                                }
+                            };
+                            quote! {
+                                let __bc_tag = #tag_lit;
+                                let latest = #construct_borrowed;
+                                ::serde::Serialize::serialize(&latest, __serializer)
+                            }
+                        } else {
+                            let ser_call = emit_ser_expr(quote!(&latest));
+                            quote! {
+                                let latest = #construct_borrowed;
+                                #ser_call
+                            }
                         };
                         (s, quote!(#ty_in_helper))
                     }
@@ -416,6 +433,16 @@ pub(super) fn generate_backwards_compat_serialize(
                         SelfWireMode::Shadow(info) => {
                             if !is_adjacent && !input.external && info.is_unit_struct {
                                 (emit_ser_call(quote!(&())), bound_ty)
+                            } else if info.direct_internal_tag {
+                                let construct_borrowed = &info.construct_borrowed;
+                                (
+                                    quote! {
+                                        let __bc_tag = #tag_lit;
+                                        let __wire_val = #construct_borrowed;
+                                        ::serde::Serialize::serialize(&__wire_val, __serializer)
+                                    },
+                                    bound_ty,
+                                )
                             } else {
                                 let construct_borrowed = &info.construct_borrowed;
                                 let ser_call = emit_ser_call(quote!(&__wire_val));

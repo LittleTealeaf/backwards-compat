@@ -12,7 +12,7 @@ use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Unexpect
 /// for shared map-scanning helpers.
 pub trait TagMode<'de> {
     /// Borrowed tag argument passed to dispatch functions (`u64` or `&str`).
-    type TagArg<'a>;
+    type TagArg<'a>: Copy;
     /// Deserialized tag value (`u64` or [`StrTag`]).
     type OwnedTag: Deserialize<'de>;
     /// Tag-or-content value used when untagged fallback is enabled.
@@ -78,6 +78,9 @@ pub trait InternalMapDispatch<'de, TM: TagMode<'de>> {
     fn dispatch_tagged<D>(tag: TM::TagArg<'_>, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>;
+
+    /// Validates `tag` before buffering remaining entries on the out-of-order prefix path.
+    fn check_tag<E: de::Error>(tag: TM::TagArg<'_>) -> Result<(), E>;
 }
 
 /// Dispatch target for adjacently-tagged streaming deserialization when the tag
@@ -235,6 +238,18 @@ where
 
 #[cold]
 #[inline(never)]
+fn buffer_remaining_map<'de, A>(mut prefix: Vec<MapEntry<'de>>, mut map: A) -> Result<Content<'de>, A::Error>
+where
+    A: MapAccess<'de>,
+{
+    while let Some((k, v)) = map.next_entry::<Content<'de>, Content<'de>>()? {
+        prefix.push((k, v));
+    }
+    Ok(Content::Map(prefix.into_boxed_slice()))
+}
+
+#[cold]
+#[inline(never)]
 fn dispatch_buffered_tagged<'de, TM, H, E>(tag: TM::TagArg<'_>, content: Content<'de>) -> Result<H::Value, E>
 where
     TM: TagMode<'de>,
@@ -244,8 +259,25 @@ where
     H::dispatch_tagged(tag, ContentDeserializer::<de::value::Error>::new(content)).map_err(de::Error::custom)
 }
 
-/// Scans an internally-tagged map (without untagged fallback), buffering only
-/// prefix entries seen before `tag_field` and streaming the rest.
+#[cold]
+#[inline(never)]
+fn dispatch_prefixed_internal<'de, TM, H, A>(
+    tag: TM::TagArg<'_>,
+    prefix: Vec<MapEntry<'de>>,
+    map: A,
+) -> Result<H::Value, A::Error>
+where
+    TM: TagMode<'de>,
+    H: InternalMapDispatch<'de, TM>,
+    A: MapAccess<'de>,
+{
+    H::check_tag::<A::Error>(tag)?;
+    let content = buffer_remaining_map(prefix, map)?;
+    dispatch_buffered_tagged::<TM, H, A::Error>(tag, content)
+}
+
+/// Scans an internally-tagged map (without untagged fallback), streaming directly
+/// when the tag appears first and buffering only if prefix entries preceded `tag_field`.
 pub fn visit_internal_map<'de, TM, H, A>(mut map: A, tag_field: &'static str) -> Result<H::Value, A::Error>
 where
     TM: TagMode<'de>,
@@ -253,10 +285,11 @@ where
     A: MapAccess<'de>,
 {
     let (tag, prefix) = scan_internal_map::<TM, A>(&mut map, tag_field)?;
-    H::dispatch_tagged(
-        TM::as_arg(&tag),
-        RemainingMapDeserializer::new_chained(prefix, map),
-    )
+    if prefix.is_empty() {
+        H::dispatch_tagged(TM::as_arg(&tag), RemainingMapDeserializer::new(map))
+    } else {
+        dispatch_prefixed_internal::<TM, H, A>(TM::as_arg(&tag), prefix, map)
+    }
 }
 
 /// Scans an internally-tagged map with untagged fallback, invoking `fallback`
@@ -273,10 +306,13 @@ where
     F: FnOnce(Content<'de>) -> Result<H::Value, A::Error>,
 {
     match scan_internal_map_untagged::<TM, A>(&mut map, tag_field)? {
-        InternalScanResult::Tagged(tag, prefix) => H::dispatch_tagged(
-            TM::as_arg(&tag),
-            RemainingMapDeserializer::new_chained(prefix, map),
-        ),
+        InternalScanResult::Tagged(tag, prefix) => {
+            if prefix.is_empty() {
+                H::dispatch_tagged(TM::as_arg(&tag), RemainingMapDeserializer::new(map))
+            } else {
+                dispatch_prefixed_internal::<TM, H, A>(TM::as_arg(&tag), prefix, map)
+            }
+        }
         InternalScanResult::Untagged(entries) => fallback(Content::Map(entries)),
     }
 }
