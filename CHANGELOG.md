@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.4.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.3.0...v4.4.0) (2026-12-04)
+
+
+### Features
+
+* add cold version outlining and reverse-DAG match arm ordering ([#113](https://github.com/LittleTealeaf/backwards-compat/issues/113)) ([82c2814](https://github.com/LittleTealeaf/backwards-compat/commit/82c2814e97eff69dd20700fe1fffc25c2478caea))
+
 ## [4.3.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.2.1...v4.3.0) (2026-12-04)
 
 
