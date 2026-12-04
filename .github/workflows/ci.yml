@@ -435,13 +435,22 @@ jobs:
         with:
           toolchain: stable
           cache-key: release-linux-size
-      - name: Build Full-Features Example (Release)
-        run: cargo build --release --example full_features --all-features
+      - name: Build Feature Examples (Release)
+        run: cargo build --release --examples --all-features
       - name: Measure & Compare Binary Size
-        uses: LittleTealeaf/github-actions/binary-size@d8bbf2e20431de84ae89bc62bf6f6c8fe8347ced # v1.0.13
+        uses: LittleTealeaf/github-actions/binary-size@350dcdcaab33a65d134413624b870867ebf13979 # v1.1.0
         with:
-          binary-path: target/release/examples/full_features
-          name: full_features
+          binary-paths: |
+            target/release/examples/baseline_serde
+            target/release/examples/internal_tagging
+            target/release/examples/adjacent_tagging
+            target/release/examples/external_tagging
+            target/release/examples/untagged_fallback
+            target/release/examples/migrations_dag
+            target/release/examples/field_versioning
+            target/release/examples/rolling_deploys
+            target/release/examples/schemars_schema
+            target/release/examples/full_features
           target-label: linux-x86_64
           cache-prefix: binary-size-linux
           default-branch: master
