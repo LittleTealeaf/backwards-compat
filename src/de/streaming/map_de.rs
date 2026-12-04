@@ -816,7 +816,6 @@ where
 {
     type Error = M::Error;
 
-    #[inline]
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
     where
         K: DeserializeSeed<'de>,
@@ -829,7 +828,6 @@ where
         }
     }
 
-    #[inline]
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
     where
         V: DeserializeSeed<'de>,
@@ -841,7 +839,6 @@ where
         }
     }
 
-    #[inline]
     fn next_entry_seed<K, V>(
         &mut self,
         kseed: K,
