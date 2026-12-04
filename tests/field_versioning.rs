@@ -401,13 +401,9 @@ fn serialize_fixed_bytes_v2<const N: usize>(arr: &[u8; N]) -> Vec<u8> {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FixedFrame<const N: usize> {
     #[backwards_compat(versions(
-        #[migrate(try_with = fixed_bytes_from_vec::<N>)] 1: Vec<u8>,
+        #[migrate(try_with = fixed_bytes_from_vec::<N>)] 1: Vec<u8> => Self,
         #[serialize(with = serialize_fixed_bytes_v2::<N>)] #[migrate(try_with = fixed_bytes_from_vec::<N>)] #[current] 2: Vec<u8>,
     ))]
-    #[allow(
-        deprecated,
-        reason = "tests deprecated separate-row duplicate-type inheritance"
-    )]
     bytes: [u8; N],
 }
 
@@ -1222,4 +1218,70 @@ fn test_field_level_external_tagging() {
     assert_eq!(encoded, r#"{"name":"web","port":{"2":8080}}"#);
     let decoded: FieldExternalConfig = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, v1);
+}
+
+// =========================================================================
+// 11. Field-level same-type #[migrate(with / try_with)] chain
+// =========================================================================
+
+const fn secs_to_ms(secs: u64) -> u64 {
+    secs.saturating_mul(1000)
+}
+
+const fn validate_ms(ms: u64) -> Result<u64, &'static str> {
+    if ms == 0 {
+        return Err("timeout_ms must be non-zero");
+    }
+    if ms > 60_000 {
+        return Err("timeout_ms exceeds 60000ms limit");
+    }
+    Ok(ms)
+}
+
+#[backwards_compat]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct TimeoutConfig {
+    #[backwards_compat(versions(
+        #[migrate(with = secs_to_ms)]
+        1: u64,
+        #[migrate(try_with = validate_ms)]
+        2: u64,
+        3: Self,
+    ))]
+    timeout_ms: u64,
+}
+
+#[test]
+fn test_field_level_same_type_migration_chain() {
+    // v1 runs secs_to_ms (5 -> 5000) then validate_ms (Ok(5000))
+    let from_v1: TimeoutConfig = serde_json::from_str(r#"{"timeout_ms":{"version":1,"data":5}}"#).unwrap();
+    assert_eq!(from_v1, TimeoutConfig { timeout_ms: 5000 });
+
+    // v2 skips secs_to_ms and runs only validate_ms
+    let from_v2: TimeoutConfig = serde_json::from_str(r#"{"timeout_ms":{"version":2,"data":2500}}"#).unwrap();
+    assert_eq!(from_v2, TimeoutConfig { timeout_ms: 2500 });
+
+    // v3 skips both steps (even values above 60_000 pass untouched)
+    let from_v3: TimeoutConfig =
+        serde_json::from_str(r#"{"timeout_ms":{"version":3,"data":90000}}"#).unwrap();
+    assert_eq!(from_v3, TimeoutConfig { timeout_ms: 90_000 });
+
+    // Fallible step 2 errors propagate for both v1 and v2
+    let err_v1_zero =
+        serde_json::from_str::<TimeoutConfig>(r#"{"timeout_ms":{"version":1,"data":0}}"#).unwrap_err();
+    assert!(err_v1_zero.to_string().contains("timeout_ms must be non-zero"));
+
+    let err_v1_large =
+        serde_json::from_str::<TimeoutConfig>(r#"{"timeout_ms":{"version":1,"data":120}}"#).unwrap_err();
+    assert!(err_v1_large.to_string().contains("exceeds 60000ms limit"));
+
+    let err_v2_zero =
+        serde_json::from_str::<TimeoutConfig>(r#"{"timeout_ms":{"version":2,"data":0}}"#).unwrap_err();
+    assert!(err_v2_zero.to_string().contains("timeout_ms must be non-zero"));
+
+    // Serialization writes version 3 and roundtrips cleanly
+    let serialized = serde_json::to_string(&from_v1).unwrap();
+    assert_eq!(serialized, r#"{"timeout_ms":{"version":3,"data":5000}}"#);
+    let roundtripped: TimeoutConfig = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(roundtripped, from_v1);
 }
