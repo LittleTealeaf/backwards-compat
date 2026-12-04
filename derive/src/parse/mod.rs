@@ -142,41 +142,87 @@ pub enum SerializeConvertMode {
     TryWith(syn::ExprPath),
 }
 
-/// Parse a conversion mode and optional `cold` flag from `#[serialize...]` or `#[serializable...]`.
+/// Explicit cold/hot temperature hint parsed from version-entry or per-direction attributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Temperature {
+    Cold,
+    Hot,
+}
+
+/// A parsed [`Temperature`] hint paired with its source span for diagnostics.
+type SpannedTemperature = (Temperature, proc_macro2::Span);
+
+/// Parsed options from `#[migrate(...)]`.
+struct ParsedMigrateAttr {
+    fallible: bool,
+    with_fn: Option<syn::ExprPath>,
+    temp: Option<SpannedTemperature>,
+}
+
+/// Parse a conversion mode and optional `cold`/`hot` flag from `#[serialize...]` or `#[serializable...]`.
 ///
-/// Supports bare `#[attr]`, `#[attr(cold)]`, `#[attr(into)]`, `#[attr(try_into)]`,
+/// Supports bare `#[attr]`, `#[attr(cold)]`, `#[attr(hot)]`, `#[attr(into)]`, `#[attr(try_into)]`,
 /// `#[attr(with = fn_path)]`, `#[attr(try_with = fn_path)]`, and comma-separated combinations
-/// with `cold` in any order (e.g. `#[attr(into, cold)]` or `#[attr(cold, try_with = fn_path)]`).
+/// with `cold` or `hot` in any order (e.g. `#[attr(into, cold)]` or `#[attr(hot, try_with = fn_path)]`).
 fn parse_serialize_convert_mode(
     attr: &Attribute,
     attr_name: &str,
-) -> syn::Result<(SerializeConvertMode, bool)> {
+) -> syn::Result<(SerializeConvertMode, Option<SpannedTemperature>)> {
     match &attr.meta {
-        syn::Meta::Path(_) => Ok((SerializeConvertMode::Into, false)),
+        syn::Meta::Path(_) => Ok((SerializeConvertMode::Into, None)),
         syn::Meta::List(_) => attr.parse_args_with(|args: ParseStream| {
             if args.is_empty() {
                 return Err(syn::Error::new_spanned(
                     attr,
                     format!(
-                        "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[{attr_name}(...)]`"
+                        "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[{attr_name}(...)]`"
                     ),
                 ));
             }
             let mut mode: Option<SerializeConvertMode> = None;
-            let mut is_cold = false;
+            let mut temp: Option<(Temperature, proc_macro2::Span)> = None;
 
             while !args.is_empty() {
                 let kw: Ident = args.parse()?;
                 let kw_str = kw.to_string();
                 match kw_str.as_str() {
                     "cold" => {
-                        if is_cold {
-                            return Err(syn::Error::new(
-                                kw.span(),
-                                format!("duplicate `cold` option inside `#[{attr_name}(...)]`"),
-                            ));
+                        match temp {
+                            Some((Temperature::Cold, _)) => {
+                                return Err(syn::Error::new(
+                                    kw.span(),
+                                    format!("duplicate `cold` option inside `#[{attr_name}(...)]`"),
+                                ));
+                            }
+                            Some((Temperature::Hot, _)) => {
+                                return Err(syn::Error::new(
+                                    kw.span(),
+                                    format!(
+                                        "cannot combine `cold` and `hot` inside `#[{attr_name}(...)]`"
+                                    ),
+                                ));
+                            }
+                            None => temp = Some((Temperature::Cold, kw.span())),
                         }
-                        is_cold = true;
+                    }
+                    "hot" => {
+                        match temp {
+                            Some((Temperature::Hot, _)) => {
+                                return Err(syn::Error::new(
+                                    kw.span(),
+                                    format!("duplicate `hot` option inside `#[{attr_name}(...)]`"),
+                                ));
+                            }
+                            Some((Temperature::Cold, _)) => {
+                                return Err(syn::Error::new(
+                                    kw.span(),
+                                    format!(
+                                        "cannot combine `cold` and `hot` inside `#[{attr_name}(...)]`"
+                                    ),
+                                ));
+                            }
+                            None => temp = Some((Temperature::Hot, kw.span())),
+                        }
                     }
                     "into" => {
                         if mode.is_some() {
@@ -222,7 +268,7 @@ fn parse_serialize_convert_mode(
                         return Err(syn::Error::new(
                             kw.span(),
                             format!(
-                                "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[{attr_name}(...)]`"
+                                "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[{attr_name}(...)]`"
                             ),
                         ));
                     }
@@ -238,43 +284,68 @@ fn parse_serialize_convert_mode(
                 }
             }
 
-            Ok((mode.unwrap_or(SerializeConvertMode::Into), is_cold))
+            Ok((mode.unwrap_or(SerializeConvertMode::Into), temp))
         }),
         syn::Meta::NameValue(_) => Err(syn::Error::new_spanned(
             attr,
             format!(
-                "expected `#[{attr_name}]`, `#[{attr_name}(into)]`, `#[{attr_name}(try_into)]`, `#[{attr_name}(with = fn_path)]`, `#[{attr_name}(try_with = fn_path)]`, or `#[{attr_name}(..., cold)]`"
+                "expected `#[{attr_name}]`, `#[{attr_name}(into)]`, `#[{attr_name}(try_into)]`, `#[{attr_name}(with = fn_path)]`, `#[{attr_name}(try_with = fn_path)]`, or `#[{attr_name}(..., cold | hot)]`"
             ),
         )),
     }
 }
 
 /// Parse `#[migrate(...)]` options: `from`, `try_from`, `with = fn_path`, `try_with = fn_path`,
-/// and optional `cold` in any comma-separated order.
-fn parse_migrate_attr(attr: &Attribute) -> syn::Result<(bool, Option<syn::ExprPath>, bool)> {
+/// and optional `cold`/`hot` in any comma-separated order.
+fn parse_migrate_attr(attr: &Attribute) -> syn::Result<ParsedMigrateAttr> {
     match &attr.meta {
         syn::Meta::List(_) => attr.parse_args_with(|args: ParseStream| {
             if args.is_empty() {
                 return Err(syn::Error::new_spanned(
                     attr,
-                    "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[migrate(...)]`",
+                    "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[migrate(...)]`",
                 ));
             }
             let mut mode: Option<(bool, Option<syn::ExprPath>)> = None;
-            let mut is_cold = false;
+            let mut temp: Option<(Temperature, proc_macro2::Span)> = None;
 
             while !args.is_empty() {
                 let kw: Ident = args.parse()?;
                 let kw_str = kw.to_string();
                 match kw_str.as_str() {
                     "cold" => {
-                        if is_cold {
-                            return Err(syn::Error::new(
-                                kw.span(),
-                                "duplicate `cold` option inside `#[migrate(...)]`",
-                            ));
+                        match temp {
+                            Some((Temperature::Cold, _)) => {
+                                return Err(syn::Error::new(
+                                    kw.span(),
+                                    "duplicate `cold` option inside `#[migrate(...)]`",
+                                ));
+                            }
+                            Some((Temperature::Hot, _)) => {
+                                return Err(syn::Error::new(
+                                    kw.span(),
+                                    "cannot combine `cold` and `hot` inside `#[migrate(...)]`",
+                                ));
+                            }
+                            None => temp = Some((Temperature::Cold, kw.span())),
                         }
-                        is_cold = true;
+                    }
+                    "hot" => {
+                        match temp {
+                            Some((Temperature::Hot, _)) => {
+                                return Err(syn::Error::new(
+                                    kw.span(),
+                                    "duplicate `hot` option inside `#[migrate(...)]`",
+                                ));
+                            }
+                            Some((Temperature::Cold, _)) => {
+                                return Err(syn::Error::new(
+                                    kw.span(),
+                                    "cannot combine `cold` and `hot` inside `#[migrate(...)]`",
+                                ));
+                            }
+                            None => temp = Some((Temperature::Hot, kw.span())),
+                        }
                     }
                     "from" => {
                         if mode.is_some() {
@@ -319,7 +390,7 @@ fn parse_migrate_attr(attr: &Attribute) -> syn::Result<(bool, Option<syn::ExprPa
                     _ => {
                         return Err(syn::Error::new(
                             kw.span(),
-                            "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[migrate(...)]`",
+                            "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[migrate(...)]`",
                         ));
                     }
                 }
@@ -335,11 +406,15 @@ fn parse_migrate_attr(attr: &Attribute) -> syn::Result<(bool, Option<syn::ExprPa
             }
 
             let (fallible, with_fn) = mode.unwrap_or((false, None));
-            Ok((fallible, with_fn, is_cold))
+            Ok(ParsedMigrateAttr {
+                fallible,
+                with_fn,
+                temp,
+            })
         }),
         syn::Meta::Path(_) | syn::Meta::NameValue(_) => Err(syn::Error::new_spanned(
             attr,
-            "expected `#[migrate(from)]`, `#[migrate(try_from)]`, `#[migrate(with = fn_path)]`, `#[migrate(try_with = fn_path)]`, or `#[migrate(..., cold)]`",
+            "expected `#[migrate(from)]`, `#[migrate(try_from)]`, `#[migrate(with = fn_path)]`, `#[migrate(try_with = fn_path)]`, or `#[migrate(..., cold | hot)]`",
         )),
     }
 }
@@ -374,6 +449,8 @@ pub struct VersionEntry {
     pub serializable: Option<SerializeConvertMode>,
     pub de_cold: bool,
     pub ser_cold: bool,
+    pub de_hot: bool,
+    pub ser_hot: bool,
     pub with_fn: Option<syn::ExprPath>,
     pub explicit_next: Option<ExplicitNext>,
 }
@@ -446,6 +523,7 @@ impl Parse for BackwardsCompatArgs {
         let mut external = false;
         let mut external_span = None;
         let mut cold = false;
+        let mut container_cold_required_hots: Vec<(proc_macro2::Span, &'static str)> = Vec::new();
         let mut dump = false;
         let mut serialize = true;
         let mut serialize_span = None;
@@ -528,6 +606,11 @@ impl Parse for BackwardsCompatArgs {
                     ));
                 }
                 cold = true;
+            } else if ident_str == "hot" {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    "`hot` is only valid on version entries (`#[hot]`) or inside `#[migrate(...)]`, `#[serialize(...)]`, and `#[serializable(...)]` to override a higher-level `cold`",
+                ));
             } else if ident_str == "dump" {
                 dump = true;
             } else if ident_str == "serialize" {
@@ -578,8 +661,9 @@ impl Parse for BackwardsCompatArgs {
                     let mut serializable: Option<SerializeConvertMode> = None;
                     let mut serializable_attr_span = None;
                     let mut entry_cold = false;
-                    let mut migrate_cold = false;
-                    let mut ser_attr_cold = false;
+                    let mut entry_hot_span: Option<proc_macro2::Span> = None;
+                    let mut migrate_temp: Option<(Temperature, proc_macro2::Span)> = None;
+                    let mut ser_attr_temp: Option<(Temperature, proc_macro2::Span, &'static str)> = None;
                     let mut with_fn = None;
                     let mut cfgs = Vec::new();
 
@@ -591,11 +675,11 @@ impl Parse for BackwardsCompatArgs {
                                     "duplicate `#[migrate(...)]` attribute on version entry",
                                 ));
                             }
-                            let (parsed_fallible, parsed_with_fn, parsed_cold) = parse_migrate_attr(&attr)?;
+                            let parsed = parse_migrate_attr(&attr)?;
                             migrate_attr_span = Some(attr.span());
-                            fallible = parsed_fallible;
-                            with_fn = parsed_with_fn;
-                            migrate_cold = parsed_cold;
+                            fallible = parsed.fallible;
+                            with_fn = parsed.with_fn;
+                            migrate_temp = parsed.temp;
                         } else if attr.path().is_ident("cold") {
                             if !matches!(attr.meta, syn::Meta::Path(_)) {
                                 return Err(syn::Error::new_spanned(
@@ -610,6 +694,20 @@ impl Parse for BackwardsCompatArgs {
                                 ));
                             }
                             entry_cold = true;
+                        } else if attr.path().is_ident("hot") {
+                            if !matches!(attr.meta, syn::Meta::Path(_)) {
+                                return Err(syn::Error::new_spanned(
+                                    attr,
+                                    "expected bare `#[hot]` attribute",
+                                ));
+                            }
+                            if entry_hot_span.is_some() {
+                                return Err(syn::Error::new_spanned(
+                                    attr,
+                                    "duplicate `#[hot]` attribute on version entry",
+                                ));
+                            }
+                            entry_hot_span = Some(attr.span());
                         } else if attr.path().is_ident("current") {
                             if !matches!(attr.meta, syn::Meta::Path(_)) {
                                 return Err(syn::Error::new_spanned(
@@ -632,10 +730,20 @@ impl Parse for BackwardsCompatArgs {
                                     "duplicate `#[serialize]` attribute on version entry",
                                 ));
                             }
-                            let (parsed_mode, parsed_cold) =
+                            let (parsed_mode, parsed_temp) =
                                 parse_serialize_convert_mode(&attr, "serialize")?;
                             serialize_entry_mode = Some(parsed_mode);
-                            ser_attr_cold |= parsed_cold;
+                            if let Some((t, span)) = parsed_temp {
+                                if let Some((existing, _, _)) = ser_attr_temp
+                                    && existing != t
+                                {
+                                    return Err(syn::Error::new(
+                                        span,
+                                        "cannot combine `cold` and `hot` across `#[serialize(...)]` and `#[serializable(...)]` on the same version entry",
+                                    ));
+                                }
+                                ser_attr_temp = Some((t, span, "serialize"));
+                            }
                             serialize_attr_span = Some(attr.span());
                         } else if attr.path().is_ident("serializable") {
                             if serializable.is_some() {
@@ -644,10 +752,20 @@ impl Parse for BackwardsCompatArgs {
                                     "duplicate `#[serializable]` attribute on version entry",
                                 ));
                             }
-                            let (parsed_mode, parsed_cold) =
+                            let (parsed_mode, parsed_temp) =
                                 parse_serialize_convert_mode(&attr, "serializable")?;
                             serializable = Some(parsed_mode);
-                            ser_attr_cold |= parsed_cold;
+                            if let Some((t, span)) = parsed_temp {
+                                if let Some((existing, _, _)) = ser_attr_temp
+                                    && existing != t
+                                {
+                                    return Err(syn::Error::new(
+                                        span,
+                                        "cannot combine `cold` and `hot` across `#[serialize(...)]` and `#[serializable(...)]` on the same version entry",
+                                    ));
+                                }
+                                ser_attr_temp = Some((t, span, "serializable"));
+                            }
                             serializable_attr_span = Some(attr.span());
                         // LEGACY (deprecated): remove in 5.0
                         } else if attr.path().is_ident("fallible") {
@@ -684,11 +802,43 @@ impl Parse for BackwardsCompatArgs {
                             return Err(syn::Error::new_spanned(
                                 &attr,
                                 format!(
-                                    "unsupported attribute `{}` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported",
+                                    "unsupported attribute `{}` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[hot]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported",
                                     attr.path().to_token_stream()
                                 ),
                             ));
                         }
+                    }
+
+                    if entry_cold && let Some(hot_span) = entry_hot_span {
+                        return Err(syn::Error::new(
+                            hot_span,
+                            "cannot combine `#[cold]` and `#[hot]` on the same version entry",
+                        ));
+                    }
+
+                    if let Some(hot_span) = entry_hot_span {
+                        container_cold_required_hots.push((
+                            hot_span,
+                            "`#[hot]` requires container-level `cold` in `#[backwards_compat(cold, ...)]`",
+                        ));
+                    }
+                    if let Some((Temperature::Hot, span)) = migrate_temp
+                        && !entry_cold
+                    {
+                        container_cold_required_hots.push((
+                            span,
+                            "`hot` inside `#[migrate(...)]` requires a higher-level `cold` (`#[backwards_compat(cold, ...)]` or entry-level `#[cold]`)",
+                        ));
+                    }
+                    if let Some((Temperature::Hot, span, attr_name)) = ser_attr_temp
+                        && !entry_cold
+                    {
+                        let msg = if attr_name == "serialize" {
+                            "`hot` inside `#[serialize(...)]` requires a higher-level `cold` (`#[backwards_compat(cold, ...)]` or entry-level `#[cold]`)"
+                        } else {
+                            "`hot` inside `#[serializable(...)]` requires a higher-level `cold` (`#[backwards_compat(cold, ...)]` or entry-level `#[cold]`)"
+                        };
+                        container_cold_required_hots.push((span, msg));
                     }
 
                     if migrate_attr_span.is_some()
@@ -785,8 +935,19 @@ impl Parse for BackwardsCompatArgs {
                         }
                     }
 
-                    let de_cold = entry_cold || migrate_cold;
-                    let ser_cold = entry_cold || ser_attr_cold;
+                    let entry_temp = if entry_cold {
+                        Some(Temperature::Cold)
+                    } else if entry_hot_span.is_some() {
+                        Some(Temperature::Hot)
+                    } else {
+                        None
+                    };
+                    let de_override = migrate_temp.map(|(t, _)| t).or(entry_temp);
+                    let ser_override = ser_attr_temp.map(|(t, _, _)| t).or(entry_temp);
+                    let de_cold = de_override == Some(Temperature::Cold);
+                    let ser_cold = ser_override == Some(Temperature::Cold);
+                    let de_hot = de_override == Some(Temperature::Hot);
+                    let ser_hot = ser_override == Some(Temperature::Hot);
 
                     for (idx, (tag, tag_span)) in tags.into_iter().enumerate() {
                         versions.push(VersionEntry {
@@ -806,6 +967,8 @@ impl Parse for BackwardsCompatArgs {
                             serializable: if idx == 0 { serializable.take() } else { None },
                             de_cold,
                             ser_cold,
+                            de_hot,
+                            ser_hot,
                             with_fn: with_fn.clone(),
                             explicit_next: explicit_next.clone(),
                         });
@@ -821,6 +984,10 @@ impl Parse for BackwardsCompatArgs {
             if input.peek(Token![,]) {
                 input.parse::<Token![,]>()?;
             }
+        }
+
+        if !cold && let Some((span, msg)) = container_cold_required_hots.into_iter().next() {
+            return Err(syn::Error::new(span, msg));
         }
 
         if external && let Some(tag_span) = tag_field_span {
@@ -1036,8 +1203,12 @@ impl BackwardsCompatArgs {
                         entry.tag.matches(&current_version) || entry.tag.matches(&serialize_version);
                 }
                 if !group_is_active {
-                    entry.de_cold = true;
-                    entry.ser_cold = true;
+                    if !entry.de_hot {
+                        entry.de_cold = true;
+                    }
+                    if !entry.ser_hot {
+                        entry.ser_cold = true;
+                    }
                 }
             }
         }

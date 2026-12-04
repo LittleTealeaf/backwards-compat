@@ -2046,3 +2046,62 @@ fn test_codegen_cold_on_current_marks_serialize_cold() {
     // Default Serialize::serialize gets #[cold]
     assert!(rendered.contains("# [cold] fn serialize < __S >"));
 }
+
+#[test]
+fn test_codegen_hot_overrides_container_cold() {
+    // Container-level `cold` marks v1 cold, while `#[hot]` keeps v2 warm for both de & ser,
+    // and `#[migrate(with = up_v3, hot)]` keeps v3 warm for de only (its `#[serializable]`
+    // arm stays cold).
+    let input = parse_test_input(quote! {
+        cold,
+        tag = "version",
+        versions(
+            1: V1,
+            #[hot] #[serializable] 2: V2,
+            #[migrate(with = up_v3, hot)] #[serializable] 3: V3,
+            #[current] 4: V4,
+        )
+    });
+    let generated = generate_for_test(&input, SelfWireMode::Disallowed, None).unwrap();
+    let rendered = generated.to_string();
+    syn::parse2::<syn::File>(generated).unwrap();
+
+    // Warm arms 4 -> 3 -> 2 precede __bc_de_cold in dispatch_tagged
+    let match_start = rendered
+        .find("fn dispatch_tagged")
+        .expect("dispatch_tagged present");
+    let dispatch_slice = &rendered[match_start..];
+    let p4 = dispatch_slice.find("4u64 =>").expect("4u64 arm");
+    let p3 = dispatch_slice.find("3u64 =>").expect("3u64 arm");
+    let p2 = dispatch_slice.find("2u64 =>").expect("2u64 arm");
+    let p_cold = dispatch_slice
+        .find("Self :: __bc_de_cold")
+        .expect("__bc_de_cold fallback");
+    assert!(
+        p4 < p3 && p3 < p2 && p2 < p_cold,
+        "expected warm 4 -> 3 -> 2 -> __bc_de_cold order"
+    );
+
+    // Only v1 is inside __bc_de_cold
+    let cold_de_marker = "# [cold] # [inline (never)] fn __bc_de_cold <";
+    let cold_de_start = rendered.find(cold_de_marker).expect("__bc_de_cold present");
+    let cold_de_body_start = cold_de_start + cold_de_marker.len();
+    let cold_de_end = rendered[cold_de_body_start..]
+        .find("fn ")
+        .map_or(rendered.len(), |off| cold_de_body_start + off);
+    let cold_de_slice = &rendered[cold_de_body_start..cold_de_end];
+    assert!(cold_de_slice.contains("1u64 =>"));
+    assert!(!cold_de_slice.contains("2u64 =>"));
+    assert!(!cold_de_slice.contains("3u64 =>"));
+
+    // For as_version serialization: v2 is warm, v3 stays inside __bc_ser_cold
+    let cold_ser_marker = "# [cold] # [inline (never)] fn __bc_ser_cold <";
+    let cold_ser_start = rendered.find(cold_ser_marker).expect("__bc_ser_cold present");
+    let cold_ser_body_start = cold_ser_start + cold_ser_marker.len();
+    let cold_ser_end = rendered[cold_ser_body_start..]
+        .find("fn ")
+        .map_or(rendered.len(), |off| cold_ser_body_start + off);
+    let cold_ser_slice = &rendered[cold_ser_body_start..cold_ser_end];
+    assert!(cold_ser_slice.contains("3u64 =>"));
+    assert!(!cold_ser_slice.contains("2u64 =>"));
+}

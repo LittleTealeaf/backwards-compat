@@ -265,3 +265,80 @@ fn test_field_level_container_cold() {
         }
     );
 }
+
+fn upgrade_hot_v2(v: ItemV2) -> HotOverrideModel {
+    HotOverrideModel {
+        name: v.name,
+        count: v.count,
+        active: true,
+    }
+}
+
+fn hot_model_to_v1(m: &HotOverrideModel) -> ItemV1 {
+    ItemV1 { name: m.name.clone() }
+}
+
+fn hot_model_to_v2(m: &HotOverrideModel) -> ItemV2 {
+    ItemV2 {
+        name: m.name.clone(),
+        count: m.count,
+    }
+}
+
+#[backwards_compat(
+    cold,
+    tag = "version",
+    versions(
+        _: ItemV0,
+        #[hot]
+        #[serializable(with = hot_model_to_v1)]
+        1: ItemV1,
+        #[migrate(with = upgrade_hot_v2, hot)]
+        #[serializable(with = hot_model_to_v2)]
+        2: ItemV2,
+        #[current]
+        3: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HotOverrideModel {
+    name: String,
+    count: u32,
+    active: bool,
+}
+
+#[test]
+fn test_hot_overrides_container_cold_roundtrip() {
+    let cur = HotOverrideModel {
+        name: "beta".to_owned(),
+        count: 5,
+        active: false,
+    };
+
+    // Current version roundtrip
+    let v3_json = serde_json::to_string(&cur).unwrap();
+    assert_eq!(serde_json::from_str::<HotOverrideModel>(&v3_json).unwrap(), cur);
+
+    // Cold untagged fallback
+    let from_v0: HotOverrideModel = serde_json::from_str(r#"{"label":"old"}"#).unwrap();
+    assert_eq!(
+        from_v0,
+        HotOverrideModel {
+            name: "old".to_owned(),
+            count: 1,
+            active: true,
+        }
+    );
+
+    // Warm #[hot] v1 (de and as_version ser)
+    let from_v1: HotOverrideModel = serde_json::from_str(r#"{"version":1,"name":"one"}"#).unwrap();
+    assert_eq!(from_v1.name, "one");
+    let v1_json = serde_json::to_string(&cur.as_version(1)).unwrap();
+    assert!(v1_json.contains(r#""version":1"#));
+
+    // Warm #[migrate(with = ..., hot)] v2 (de warm, as_version ser cold)
+    let from_v2: HotOverrideModel = serde_json::from_str(r#"{"version":2,"name":"two","count":9}"#).unwrap();
+    assert_eq!(from_v2.count, 9);
+    let v2_json = serde_json::to_string(&cur.as_version(2)).unwrap();
+    assert!(v2_json.contains(r#""version":2"#));
+}

@@ -40,7 +40,7 @@ In applications with evolving data formats (such as configuration files, databas
 - **Always-Inlined Infallible & Fallible Migrations**: Seamless support for `#[migrate(from)]` (default), `#[migrate(try_from)]`, `#[migrate(with = ...)]`, and `#[migrate(try_with = ...)]` inlined directly per version arm; fallible error types only need to implement `core::fmt::Display` (heterogeneous error types across steps require no unified error enum).
 - **Multiple Unversioned (`_`) Schemas**: Accept one or more pre-backwards-compat unversioned schemas tried in declaration order (`#[serde(untagged)]`).
 - **Feature-Gated Versions (`#[cfg(...)]`)**: Conditionally compile historical or unversioned (`_`) schema entries behind Cargo features or `#[cfg(...)]` predicates.
-- **Cold Version Outlining (`cold` / `#[cold]`) & Reverse-DAG Dispatch**: Order version dispatch `(current) -> (warm reverse-DAG) -> (cold reverse-DAG)` and outline rarely used versions (`#[cold]`, container/field-level `cold`, or per-attribute `#[migrate(..., cold)]` / `#[serializable(..., cold)]` / `#[serialize(..., cold)]`) into `#[cold] #[inline(never)]` helpers.
+- **Cold Version Outlining (`cold` / `#[cold]` / `#[hot]`) & Reverse-DAG Dispatch**: Order version dispatch `(current) -> (warm reverse-DAG) -> (cold reverse-DAG)` and outline rarely used versions (`#[cold]`, container/field-level `cold`, or per-attribute `#[migrate(..., cold)]` / `#[serializable(..., cold)]` / `#[serialize(..., cold)]`) into `#[cold] #[inline(never)]` helpers, with `#[hot]` and per-attribute `hot` overrides for selectively keeping entries or directions warm under a higher-level `cold`.
 - **Format Agnostic**: Works out of the box with JSON, TOML, RON, YAML, and any other format supported by Serde.
 
 ---
@@ -929,8 +929,8 @@ fn main() {
 ```
 
 - **Container / field shorthand (`cold`)**: Adding bare `cold` to `#[backwards_compat(cold, ...)]` (on a type or field) marks every version entry except `#[current]` and `#[serialize]` (and their `|` aliases) cold for both deserialization and serialization.
-- **Entry-level `#[cold]`**: Marks both deserialization/migration and serialization cold on that version (allowed on any entry, including `#[current]` and `_`).
-- **Per-attribute `cold`**: Pass `cold` in either order inside `#[migrate(..., cold)]` (deserialization/migration only), `#[serializable(..., cold)]` (`as_version` only), or `#[serialize(..., cold)]` (default serialization + `as_version`), including bare `#[migrate(cold)]` / `#[serializable(cold)]` / `#[serialize(cold)]`.
+- **Entry-level `#[cold]` / `#[hot]`**: `#[cold]` marks both deserialization/migration and serialization cold on that version (allowed on any entry, including `#[current]` and `_`). `#[hot]` overrides container/field-level `cold` for both deserialization and serialization on that entry (compile error if container/field-level `cold` is not set).
+- **Per-attribute `cold` / `hot`**: Pass `cold` or `hot` in either order inside `#[migrate(..., cold | hot)]` (deserialization/migration only), `#[serializable(..., cold | hot)]` (`as_version` only), or `#[serialize(..., cold | hot)]` (default serialization + `as_version`), including bare `#[migrate(cold | hot)]` / `#[serializable(cold | hot)]` / `#[serialize(cold | hot)]`. Per-attribute `hot` requires a higher-level `cold` (container/field-level `cold` or entry-level `#[cold]`).
 - **Dispatch ordering**: Tagged match arms are emitted in `(warm current) -> (warm reverse-DAG) -> (cold reverse-DAG)` order while preserving external-tagging binary wire variant indices and `_` untagged probing order. Exclusive migration helpers are marked `#[cold]`, while suffixes shared with warm versions stay warm.
 
 ---
@@ -954,7 +954,7 @@ fn main() {
 | `deserialize` | bool | `true` | Controls whether `Deserialize` and `BackwardsCompatDeserialize` (and migration chains) are generated (`deserialize = false` or `deserialize(false)`). Struct/enum-level only; cannot be combined with `serialize = false`. |
 | `cold` | flag | *disabled* | Marks every version entry except `#[current]` and `#[serialize]` (and their `\|` aliases) cold, outlining their deserialization, exclusive migration helpers, and `as_version` serialization arms into `#[cold] #[inline(never)]` helpers. |
 | `dump` | flag | *disabled* | Prints the generated Rust token stream to `stderr` during compilation. |
-| `versions` | list / map | *empty* | Version entries supporting `#[current]`, `#[cold]`, `#[migrate(from \| try_from \| with = fn \| try_with = fn [, cold])]`, `#[serialize]` / `#[serialize(into \| try_into \| with = fn \| try_with = fn [, cold])]`, `#[serializable]` / `#[serializable(into \| try_into \| with = fn \| try_with = fn [, cold])]`, `#[cfg(...)]`, `\|` aliases, `_`, and `=> target` / `=> TargetType` / `=> Self`. Legacy `#[fallible]` and `#[with(fn)]` remain accepted as deprecated aliases. |
+| `versions` | list / map | *empty* | Version entries supporting `#[current]`, `#[cold]`, `#[hot]`, `#[migrate(from \| try_from \| with = fn \| try_with = fn [, cold \| hot])]`, `#[serialize]` / `#[serialize(into \| try_into \| with = fn \| try_with = fn [, cold \| hot])]`, `#[serializable]` / `#[serializable(into \| try_into \| with = fn \| try_with = fn [, cold \| hot])]`, `#[cfg(...)]`, `\|` aliases, `_`, and `=> target` / `=> TargetType` / `=> Self`. Legacy `#[fallible]` and `#[with(fn)]` remain accepted as deprecated aliases. |
 
 ---
 

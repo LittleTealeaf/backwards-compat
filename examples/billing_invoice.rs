@@ -117,8 +117,9 @@ struct InvoiceUnified {
 
 /// Current (`"2024-v2"`) invoice model.
 ///
-/// Container-level `cold` marks all non-current versions as cold-outlined so the `"2024-v2"`
-/// streaming fast path stays tight in instruction cache.
+/// Container-level `cold` marks ancient pre-2023 schemas as cold-outlined while `#[hot]` and
+/// `#[migrate(..., hot)]` keep the active `"2023-unified"` and `"2024-v1"` schemas warm on
+/// the hot dispatch path.
 #[backwards_compat(
     tag = "schema",
     cold,
@@ -132,9 +133,10 @@ struct InvoiceUnified {
         #[migrate(try_with = convert_eu_direct)]
         "2022-eu" | "v2-eu": InvoiceEu => Self,
 
+        #[hot]
         "2023-unified": InvoiceUnified => Self,
 
-        #[migrate(with = normalize_2024_v1)]
+        #[migrate(with = normalize_2024_v1, hot)]
         "2024-v1": Self => Self,
 
         #[current] "2024-v2": Self,
