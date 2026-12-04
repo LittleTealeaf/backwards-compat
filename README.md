@@ -40,6 +40,7 @@ In applications with evolving data formats (such as configuration files, databas
 - **Always-Inlined Infallible & Fallible Migrations**: Seamless support for `#[migrate(from)]` (default), `#[migrate(try_from)]`, `#[migrate(with = ...)]`, and `#[migrate(try_with = ...)]` inlined directly per version arm; fallible error types only need to implement `core::fmt::Display` (heterogeneous error types across steps require no unified error enum).
 - **Multiple Unversioned (`_`) Schemas**: Accept one or more pre-backwards-compat unversioned schemas tried in declaration order (`#[serde(untagged)]`).
 - **Feature-Gated Versions (`#[cfg(...)]`)**: Conditionally compile historical or unversioned (`_`) schema entries behind Cargo features or `#[cfg(...)]` predicates.
+- **Cold Version Outlining (`cold` / `#[cold]`) & Reverse-DAG Dispatch**: Order version dispatch `(current) -> (warm reverse-DAG) -> (cold reverse-DAG)` and outline rarely used versions (`#[cold]`, container/field-level `cold`, or per-attribute `#[migrate(..., cold)]` / `#[serializable(..., cold)]` / `#[serialize(..., cold)]`) into `#[cold] #[inline(never)]` helpers.
 - **Format Agnostic**: Works out of the box with JSON, TOML, RON, YAML, and any other format supported by Serde.
 
 ---
@@ -855,6 +856,83 @@ pub struct Config {
 - Multiple `#[cfg(...)]` predicates on a single entry or chained along a migration path are automatically combined with `all(...)`.
 - Neither the active `#[current]` version nor the `#[serialize]` version may be `#[cfg(...)]`-gated, and unconditional versions cannot migrate through a gated version (add `#[cfg(...)]` or use an explicit `=>` jump).
 
+### Cold Version Outlining (`cold` / `#[cold]`)
+
+When a schema accumulates older versions that are rarely seen at runtime, you can mark them cold so their deserialization, exclusive migration helpers, and `as_version` serialization arms are outlined into `#[cold] #[inline(never)]` helpers and checked after warm versions:
+
+```rust
+use backwards_compat::{BackwardsCompatSerialize, backwards_compat};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigV1 {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigV2 {
+    pub name: String,
+    pub host: String,
+}
+
+impl From<ConfigV1> for ConfigV2 {
+    fn from(v1: ConfigV1) -> Self {
+        Self { name: v1.name, host: "127.0.0.1".into() }
+    }
+}
+
+impl From<ConfigV2> for Config {
+    fn from(v2: ConfigV2) -> Self {
+        Self { name: v2.name, host: v2.host, port: 8080 }
+    }
+}
+
+impl From<&Config> for ConfigV1 {
+    fn from(cfg: &Config) -> Self {
+        Self { name: cfg.name.clone() }
+    }
+}
+
+impl From<&Config> for ConfigV2 {
+    fn from(cfg: &Config) -> Self {
+        Self { name: cfg.name.clone(), host: cfg.host.clone() }
+    }
+}
+
+#[backwards_compat(
+    tag = "version",
+    versions(
+        // Outlines both deserialization/migration and as_version(1)
+        #[cold]
+        #[serializable]
+        1: ConfigV1,
+        // Keeps reading v2 warm, but outlines as_version(2)
+        #[serializable(into, cold)]
+        2: ConfigV2,
+        #[current]
+        3: Self,
+    )
+)]
+#[derive(Debug, PartialEq)]
+pub struct Config {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+}
+
+fn main() {
+    let cfg: Config = serde_json::from_str(r#"{"version":1,"name":"api"}"#).unwrap();
+    assert_eq!(cfg.port, 8080);
+    let v1_json = serde_json::to_string(&cfg.as_version(1)).unwrap();
+    assert!(v1_json.contains(r#""version":1"#));
+}
+```
+
+- **Container / field shorthand (`cold`)**: Adding bare `cold` to `#[backwards_compat(cold, ...)]` (on a type or field) marks every version entry except `#[current]` and `#[serialize]` (and their `|` aliases) cold for both deserialization and serialization.
+- **Entry-level `#[cold]`**: Marks both deserialization/migration and serialization cold on that version (allowed on any entry, including `#[current]` and `_`).
+- **Per-attribute `cold`**: Pass `cold` in either order inside `#[migrate(..., cold)]` (deserialization/migration only), `#[serializable(..., cold)]` (`as_version` only), or `#[serialize(..., cold)]` (default serialization + `as_version`), including bare `#[migrate(cold)]` / `#[serializable(cold)]` / `#[serialize(cold)]`.
+- **Dispatch ordering**: Tagged match arms are emitted in `(warm current) -> (warm reverse-DAG) -> (cold reverse-DAG)` order while preserving external-tagging binary wire variant indices and `_` untagged probing order. Exclusive migration helpers are marked `#[cold]`, while suffixes shared with warm versions stay warm.
+
 ---
 
 ## Migrating from 1.x to 2.0
@@ -874,8 +952,9 @@ pub struct Config {
 | `via` | type path | *none* | Unified proxy redirection mode (`via = ProxyType` or `via(ProxyType)`), mutually exclusive with `tag`, `content`, and `versions`. Supports `try_from`, `try_into`, `fallible`, `from = fn_path`, `to = fn_path`, `try_from = fn_path`, `try_into = fn_path`, `serialize`, `deserialize`, and `dump`. |
 | `serialize` | bool | `true` | Controls whether `Serialize` and `BackwardsCompatSerialize` (and the borrowed shadow wire type) are generated (`serialize = false` or `serialize(false)`). Struct/enum-level only; cannot be combined with `deserialize = false`. |
 | `deserialize` | bool | `true` | Controls whether `Deserialize` and `BackwardsCompatDeserialize` (and migration chains) are generated (`deserialize = false` or `deserialize(false)`). Struct/enum-level only; cannot be combined with `serialize = false`. |
+| `cold` | flag | *disabled* | Marks every version entry except `#[current]` and `#[serialize]` (and their `\|` aliases) cold, outlining their deserialization, exclusive migration helpers, and `as_version` serialization arms into `#[cold] #[inline(never)]` helpers. |
 | `dump` | flag | *disabled* | Prints the generated Rust token stream to `stderr` during compilation. |
-| `versions` | list / map | *empty* | Version entries supporting `#[current]`, `#[migrate(from \| try_from \| with = fn \| try_with = fn)]`, `#[serialize]` / `#[serialize(into \| try_into \| with = fn \| try_with = fn)]`, `#[serializable]` / `#[serializable(into \| try_into \| with = fn \| try_with = fn)]`, `#[cfg(...)]`, `\|` aliases, `_`, and `=> target` / `=> TargetType` / `=> Self`. Legacy `#[fallible]` and `#[with(fn)]` remain accepted as deprecated aliases. |
+| `versions` | list / map | *empty* | Version entries supporting `#[current]`, `#[cold]`, `#[migrate(from \| try_from \| with = fn \| try_with = fn [, cold])]`, `#[serialize]` / `#[serialize(into \| try_into \| with = fn \| try_with = fn [, cold])]`, `#[serializable]` / `#[serializable(into \| try_into \| with = fn \| try_with = fn [, cold])]`, `#[cfg(...)]`, `\|` aliases, `_`, and `=> target` / `=> TargetType` / `=> Self`. Legacy `#[fallible]` and `#[with(fn)]` remain accepted as deprecated aliases. |
 
 ---
 
@@ -885,7 +964,7 @@ Under the hood, `#[backwards_compat]` generates:
 1. **Streaming-First Deserialization**:
    - **Zero-buffer fast path**: When the version tag field appears first in a map or adjacent sequence, the deserializer dispatches directly into the matched version's `Deserialize` implementation without buffering the payload—preserving zero-copy `&'de str` borrowing.
    - **Prefix-only slow path**: When other fields appear before the version tag, only the preceding prefix entries are buffered and replayed ahead of the remaining live stream.
-   - **Direct version dispatch & fail-fast errors**: Native integer (`u64`) and string (`&str`) tags dispatch directly to each version's deserialization arm (no intermediate helper enum), failing immediately on unknown, future, or `#[cfg]`-disabled versions without reading the rest of the payload.
+   - **Direct version dispatch & fail-fast errors**: Native integer (`u64`) and string (`&str`) tags dispatch directly to each version's deserialization arm in `(warm current) -> (warm reverse-DAG) -> (cold reverse-DAG)` order (no intermediate helper enum), outlining `#[cold]` arms into `#[cold] #[inline(never)]` helpers and failing immediately on unknown, future, or `#[cfg]`-disabled versions without reading the rest of the payload.
    - **Single-pass untagged fallback**: When `_` entries are declared and the tag field is absent, the already-collected payload is tried once per `_` entry in declaration order via `ContentRefDeserializer`.
 2. **Always-Inlined Migrations**: Multi-step `#[migrate(from)]`, `#[migrate(try_from)]`, `#[migrate(with = ...)]`, and `#[migrate(try_with = ...)]` chains are inlined directly inside each version's deserialization arm, so fallible steps only require `core::fmt::Display` and can mix distinct error types freely.
 3. **Zero-Copy Native-Tag Serialization**: Emits a private `__SerializeHelper` struct holding the native `u64` or `&'static str` tag field alongside a borrowed reference to your wire struct/enum, guaranteeing zero clones.
