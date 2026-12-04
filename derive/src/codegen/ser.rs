@@ -224,7 +224,6 @@ struct SerializableArm {
     body: TokenStream,
     bound_ty: Option<TokenStream>,
     ser_cold: bool,
-    cold_takes_wire_ref: Option<(TokenStream, TokenStream)>,
     is_ser_ver: bool,
     is_current: bool,
     hop_count: usize,
@@ -274,13 +273,7 @@ pub(super) fn generate_backwards_compat_serialize(
                      ser_cold: bool,
                      serializable: Option<&SerializeConvertMode>|
      -> syn::Result<SerializableArm> {
-        let use_cold_free_fn = ser_cold && !(is_generic && cfg.is_some());
-        let val_expr = if use_cold_free_fn {
-            quote!(__this)
-        } else {
-            quote!(self)
-        };
-        let mut cold_takes_wire_ref: Option<(TokenStream, TokenStream)> = None;
+        let val_expr = quote!(self);
         let tag_lit = match tag {
             VersionTag::Int(n) => quote!(#n),
             VersionTag::String(s) => quote!(#s),
@@ -414,17 +407,10 @@ pub(super) fn generate_backwards_compat_serialize(
                 };
 
                 if is_ser_ver {
-                    if use_cold_free_fn {
-                        (
-                            quote!(<#target_ty as ::serde::Serialize>::serialize(__this, __serializer)),
-                            bound_ty,
-                        )
-                    } else {
-                        (
-                            quote!(<Self as ::serde::Serialize>::serialize(self, __serializer)),
-                            bound_ty,
-                        )
-                    }
+                    (
+                        quote!(<Self as ::serde::Serialize>::serialize(self, __serializer)),
+                        bound_ty,
+                    )
                 } else if ty == target_ty {
                     match wire_mode {
                         SelfWireMode::Shadow(info) => {
@@ -432,23 +418,14 @@ pub(super) fn generate_backwards_compat_serialize(
                                 (emit_ser_call(quote!(&())), bound_ty)
                             } else {
                                 let construct_borrowed = &info.construct_borrowed;
-                                if use_cold_free_fn {
-                                    let ser_call = emit_ser_call(quote!(__wire_val));
-                                    cold_takes_wire_ref = Some((
-                                        construct_borrowed.clone(),
-                                        info.borrowed_ty_in_helper.clone(),
-                                    ));
-                                    (ser_call, bound_ty)
-                                } else {
-                                    let ser_call = emit_ser_call(quote!(&__wire_val));
-                                    (
-                                        quote! {
-                                            let __wire_val = #construct_borrowed;
-                                            #ser_call
-                                        },
-                                        bound_ty,
-                                    )
-                                }
+                                let ser_call = emit_ser_call(quote!(&__wire_val));
+                                (
+                                    quote! {
+                                        let __wire_val = #construct_borrowed;
+                                        #ser_call
+                                    },
+                                    bound_ty,
+                                )
                             }
                         }
                         SelfWireMode::Direct => (emit_ser_call(val_expr), bound_ty),
@@ -480,7 +457,6 @@ pub(super) fn generate_backwards_compat_serialize(
             body,
             bound_ty,
             ser_cold,
-            cold_takes_wire_ref,
             is_ser_ver,
             is_current,
             hop_count,
@@ -557,14 +533,14 @@ pub(super) fn generate_backwards_compat_serialize(
         )
     });
 
-    let mut match_arms = Vec::with_capacity(arms.len());
-    let mut pending_cold_helpers: Vec<(syn::Ident, Option<TokenStream>, bool, TokenStream)> = Vec::new();
+    let mut warm_match_arms = Vec::with_capacity(arms.len());
+    let mut cold_match_arms = Vec::new();
 
     for (idx, arm) in arms {
         let cfg_tokens = cfg_attr(arm.cfg.as_ref());
         let ver_expr = version_mode.tag_expr(&arm.tag);
 
-        if is_generic && let Some(ref pred) = arm.cfg {
+        let arm_tokens = if is_generic && let Some(ref pred) = arm.cfg {
             let trait_ident = format_ident!("__BcSerArm_{}", idx);
             let mut arm_wc = where_clause.cloned().unwrap_or_else(|| syn::WhereClause {
                 where_token: syn::token::Where::default(),
@@ -576,10 +552,7 @@ pub(super) fn generate_backwards_compat_serialize(
                     .push(syn::parse_quote!(for<'__a> #bty: ::serde::Serialize));
             }
             let cold_attrs = if arm.ser_cold {
-                quote! {
-                    #[cold]
-                    #[inline(never)]
-                }
+                quote!(#[cold])
             } else {
                 TokenStream::new()
             };
@@ -617,10 +590,10 @@ pub(super) fn generate_backwards_compat_serialize(
             ser_as_wc
                 .predicates
                 .push(syn::parse_quote!(#target_ty: #trait_ident));
-            match_arms.push(quote! {
+            quote! {
                 #cfg_tokens
                 #ver_expr => <#target_ty as #trait_ident>::__bc_ser(self, __serializer),
-            });
+            }
         } else {
             if arm.cfg.is_none()
                 && let Some(ref bty) = arm.bound_ty
@@ -632,76 +605,91 @@ pub(super) fn generate_backwards_compat_serialize(
                         .push(syn::parse_quote!(for<'__a> #bty: ::serde::Serialize));
                 }
             }
-            if arm.ser_cold {
-                let fn_ident = format_ident!("__bc_ser_cold_{}", idx);
-                if let Some((construct_borrowed, _)) = arm.cold_takes_wire_ref {
-                    pending_cold_helpers.push((fn_ident.clone(), arm.cfg.clone(), true, arm.body));
-                    match_arms.push(quote! {
-                        #cfg_tokens
-                        #ver_expr => {
-                            let __wire_val = #construct_borrowed;
-                            #fn_ident(&__wire_val, __serializer)
-                        }
-                    });
-                } else {
-                    pending_cold_helpers.push((fn_ident.clone(), arm.cfg.clone(), false, arm.body));
-                    match_arms.push(quote! {
-                        #cfg_tokens
-                        #ver_expr => #fn_ident(self, __serializer),
-                    });
+            let arm_body = &arm.body;
+            quote! {
+                #cfg_tokens
+                #ver_expr => {
+                    #arm_body
                 }
-            } else {
-                let arm_body = &arm.body;
-                match_arms.push(quote! {
-                    #cfg_tokens
-                    #ver_expr => {
-                        #arm_body
-                    }
-                });
             }
+        };
+
+        if arm.ser_cold {
+            cold_match_arms.push(arm_tokens);
+        } else {
+            warm_match_arms.push(arm_tokens);
         }
     }
 
     let ser_as_where_clause = non_empty_where_clause(ser_as_wc);
+    let version_ty = version_mode.version_ty();
 
-    for (fn_ident, cfg, takes_wire_ref, arm_body) in pending_cold_helpers {
-        let cfg_tokens = cfg_attr(cfg.as_ref());
-        if takes_wire_ref {
-            helper_defs_list.push(quote! {
-                #cfg_tokens
+    let (cold_ser_def, serialize_as_body) = if cold_match_arms.is_empty() {
+        (
+            TokenStream::new(),
+            quote! {
+                match __version {
+                    #(#warm_match_arms)*
+                    _ => ::core::result::Result::Err(
+                        ::backwards_compat::__private::unsupported_serialize_version_error(__version),
+                    ),
+                }
+            },
+        )
+    } else {
+        let cold_def = quote! {
+            #[doc(hidden)]
+            #[allow(non_camel_case_types, dead_code, reason = "internal cold serialization dispatcher")]
+            trait __BcSerCold {
+                fn __bc_ser_cold<__S>(
+                    &self,
+                    __version: #version_ty,
+                    __serializer: __S,
+                ) -> ::core::result::Result<__S::Ok, __S::Error>
+                where
+                    __S: ::serde::Serializer;
+            }
+
+            impl #impl_generics __BcSerCold for #target_ty #ser_as_where_clause {
                 #[cold]
                 #[inline(never)]
-                #[allow(dead_code, reason = "internal cold serialization helper")]
-                fn #fn_ident<__W: ::serde::Serialize, __S: ::serde::Serializer>(
-                    __wire_val: &__W,
+                fn __bc_ser_cold<__S>(
+                    &self,
+                    __version: #version_ty,
                     __serializer: __S,
-                ) -> ::core::result::Result<__S::Ok, __S::Error> {
-                    #arm_body
+                ) -> ::core::result::Result<__S::Ok, __S::Error>
+                where
+                    __S: ::serde::Serializer,
+                {
+                    match __version {
+                        #(#cold_match_arms)*
+                        _ => ::core::result::Result::Err(
+                            ::backwards_compat::__private::unsupported_serialize_version_error(__version),
+                        ),
+                    }
                 }
-            });
+            }
+        };
+        let body = if warm_match_arms.is_empty() {
+            quote!(<Self as __BcSerCold>::__bc_ser_cold(
+                self,
+                __version,
+                __serializer
+            ))
         } else {
-            let mut fn_generics = input.generics.clone();
-            fn_generics
-                .params
-                .push(syn::parse_quote!(__S: ::serde::Serializer));
-            let (fn_impl_generics, _, _) = fn_generics.split_for_impl();
-            helper_defs_list.push(quote! {
-                #cfg_tokens
-                #[cold]
-                #[inline(never)]
-                #[allow(dead_code, reason = "internal cold serialization helper")]
-                fn #fn_ident #fn_impl_generics (
-                    __this: &#target_ty,
-                    __serializer: __S,
-                ) -> ::core::result::Result<__S::Ok, __S::Error> #ser_as_where_clause {
-                    #arm_body
+            quote! {
+                match __version {
+                    #(#warm_match_arms)*
+                    _ => <Self as __BcSerCold>::__bc_ser_cold(self, __version, __serializer),
                 }
-            });
-        }
-    }
+            }
+        };
+        (cold_def, body)
+    };
 
     Ok(quote! {
         #ext_idx_defs
+        #cold_ser_def
 
         impl #impl_generics ::backwards_compat::BackwardsCompatSerialize for #target_ty #ser_as_where_clause {
             const SERIALIZABLE_VERSIONS: &'static [Self::Version] = &[#(#serializable_version_items,)*];
@@ -714,12 +702,7 @@ pub(super) fn generate_backwards_compat_serialize(
             where
                 __S: ::serde::Serializer,
             {
-                match __version {
-                    #(#match_arms)*
-                    _ => ::core::result::Result::Err(
-                        ::backwards_compat::__private::unsupported_serialize_version_error(__version),
-                    ),
-                }
+                #serialize_as_body
             }
         }
     })
