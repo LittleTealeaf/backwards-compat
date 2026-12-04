@@ -904,7 +904,6 @@ fn emit_visitor_body(
     let mut warm_de_arms = Vec::new();
     let mut cold_de_arms = Vec::new();
     let mut cold_tag_check_arms = Vec::new();
-    let mut all_known_tag_check_arms = Vec::new();
     for group in &merged_arms {
         let cfg_tokens = cfg_attr(group.cfg);
         let pats: Vec<TokenStream> = group
@@ -912,10 +911,6 @@ fn emit_visitor_body(
             .iter()
             .map(|&(_, tag)| version_mode.tag_match_pattern(tag))
             .collect();
-        all_known_tag_check_arms.push(quote! {
-            #cfg_tokens
-            #(#pats)|* => ::core::result::Result::Ok(()),
-        });
         let tags: Vec<&VersionTag> = group.arms.iter().map(|&(_, tag)| tag).collect();
         let wrap = wrap_merged_tagged_ok(&tags, version_mode, ctx.track_migrated);
         let arm_tokens = group.arm_trait.map_or_else(
@@ -1032,16 +1027,6 @@ fn emit_visitor_body(
                 __D2: ::serde::Deserializer<'__de>,
             {
                 #dispatch_de_body
-            }
-
-            fn check_tag<__E>(__tag: #tag_param_ty) -> ::core::result::Result<(), __E>
-            where
-                __E: ::serde::de::Error,
-            {
-                match __tag {
-                    #(#all_known_tag_check_arms)*
-                    #unknown_version_arm
-                }
             }
         }
     };

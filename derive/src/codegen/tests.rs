@@ -1402,8 +1402,7 @@ fn test_merged_tagged_arms_internal_int_and_str() {
             .count(),
         1
     );
-    // 1 match __tag in dispatch_tagged + 1 in check_tag
-    assert_eq!(int_mig_str.matches("match __tag").count(), 2);
+    assert_eq!(int_mig_str.matches("match __tag").count(), 1);
     syn::parse2::<syn::File>(generate_for_test(&int_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 
     // Str mode: pipe-combined + identical separate non-adjacent row
@@ -1459,8 +1458,8 @@ fn test_merged_tagged_arms_internal_int_and_str() {
             .count(),
         1
     );
-    // 1 outer match __tag in dispatch_tagged + 1 in check_tag + 1 inner match __tag for the merged arm
-    assert_eq!(str_mig_str.matches("match __tag").count(), 3);
+    // 1 outer match __tag + 1 inner match __tag for the merged arm; single-tag arms have no inner match
+    assert_eq!(str_mig_str.matches("match __tag").count(), 2);
     syn::parse2::<syn::File>(generate_for_test(&str_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 }
 
@@ -1482,8 +1481,8 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     let int_plain =
         generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, false).unwrap();
     let int_plain_str = int_plain.base_body.to_string();
-    // Merged across dispatch_tagged, check_tag, dispatch_adjacent_streaming, and visit_seq
-    assert_eq!(int_plain_str.matches("1u64 | 10u64 | 20u64 =>").count(), 4);
+    // Merged across dispatch_tagged, dispatch_adjacent_streaming, and visit_seq
+    assert_eq!(int_plain_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
     assert_eq!(
         int_plain_str
             .matches("< ModelV1 as :: serde :: Deserialize < '__de >> :: deserialize (__d) ?")
@@ -1506,7 +1505,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
 
     let int_mig = generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, true).unwrap();
     let int_mig_str = int_mig.base_body.to_string();
-    assert_eq!(int_mig_str.matches("1u64 | 10u64 | 20u64 =>").count(), 4);
+    assert_eq!(int_mig_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
     assert_eq!(
         int_mig_str
             .matches("source_version : :: core :: option :: Option :: Some (__tag)")
@@ -1525,8 +1524,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
             .count(),
         3
     );
-    // 3 dispatch sites + 1 check_tag
-    assert_eq!(int_mig_str.matches("match __tag").count(), 4);
+    assert_eq!(int_mig_str.matches("match __tag").count(), 3);
     syn::parse2::<syn::File>(generate_for_test(&int_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 
     // Str mode adjacent tagging
@@ -1545,7 +1543,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     let str_plain =
         generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, false).unwrap();
     let str_plain_str = str_plain.base_body.to_string();
-    assert_eq!(str_plain_str.matches("\"v1\" | \"1.0\" | \"1.1\" =>").count(), 4);
+    assert_eq!(str_plain_str.matches("\"v1\" | \"1.0\" | \"1.1\" =>").count(), 3);
     assert_eq!(
         str_plain_str
             .matches(":: serde :: de :: MapAccess :: next_value :: < ModelV1 > (__map) ?")
@@ -1582,8 +1580,8 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
             .count(),
         3
     );
-    // 3 outer match __tag + 1 check_tag + 3 inner match __tag (1 per dispatch site); none for single-tag arms
-    assert_eq!(str_mig_str.matches("match __tag").count(), 7);
+    // 3 outer match __tag + 3 inner match __tag (1 per dispatch site); none for single-tag arms
+    assert_eq!(str_mig_str.matches("match __tag").count(), 6);
     syn::parse2::<syn::File>(generate_for_test(&str_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 }
 
@@ -1770,7 +1768,7 @@ fn test_generic_cfg_arm_trait_deduplication_and_separation() {
         adj_body
             .matches("# [cfg (feature = \"v1\")] 1u64 | 10u64 =>")
             .count(),
-        4
+        3
     );
     syn::parse2::<syn::File>(generate_for_test(&shared_adj, SelfWireMode::Disallowed, None).unwrap())
         .unwrap();
