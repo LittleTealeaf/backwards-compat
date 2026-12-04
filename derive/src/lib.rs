@@ -252,7 +252,8 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 ///   Mutually exclusive with `tag = ...`, `content = ...`, and `_`.
 /// - **`cold`**: Container/field-level shorthand flag that marks every version entry except
 ///   `#[current]` and `#[serialize]` (and their `|` aliases) cold for both deserialization and
-///   serialization.
+///   serialization. Individual entries or directions can opt back in to warm dispatch with
+///   `#[hot]` or per-attribute `hot`.
 /// - **`_: Type` / `_: Self`**: Pre-backwards-compat (unversioned) entry used when the version tag
 ///   field is absent. Multiple `_` entries are supported and tried in declaration order (`#[serde(untagged)]`).
 /// - **`tag: Type => target_tag` / `tag: Type => TargetType` / `tag: Type => Self`**: Custom DAG
@@ -266,27 +267,32 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 /// - **`#[cold]`**: Marks both deserialization/migration and serialization cold on a version entry
 ///   (allowed on any entry, including `#[current]` and `_`), outlining its arms into
 ///   `#[cold] #[inline(never)]` helpers and marking exclusive migration helpers `#[cold]`.
-/// - **`#[migrate(from | try_from | with = fn_path | try_with = fn_path [, cold])]`**:
+/// - **`#[hot]`**: Overrides container/field-level `cold` for both deserialization and
+///   serialization on a version entry (requires `cold` on `#[backwards_compat(cold, ...)]`; cannot
+///   be combined with `#[cold]` on the same entry).
+/// - **`#[migrate(from | try_from | with = fn_path | try_with = fn_path [, cold | hot])]`**:
 ///   Configures how a version entry converts to the next step during deserialization.
 ///   `#[migrate(from)]` (the default when omitted) uses `From`; `#[migrate(try_from)]` uses
 ///   `TryFrom`; `#[migrate(with = fn_path)]` calls `fn(FromTy) -> ToTy`; and
 ///   `#[migrate(try_with = fn_path)]` calls `fn(FromTy) -> Result<ToTy, E>` where
 ///   `E: core::fmt::Display`. Adding `cold` (in either order, or bare `#[migrate(cold)]`) outlines
-///   the deserialization/migration path without affecting serialization. Legacy `#[fallible]` and
+///   the deserialization/migration path without affecting serialization; adding `hot` (in either
+///   order, or bare `#[migrate(hot)]`) overrides a higher-level `cold` (container/field-level
+///   `cold` or entry-level `#[cold]`) for deserialization/migration only. Legacy `#[fallible]` and
 ///   `#[with(fn_path)]` remain accepted as deprecated aliases (emitting a compiler warning) and
 ///   will be removed in the next major version.
-/// - **`#[serialize]` / `#[serialize(into | try_into | with = fn_path | try_with = fn_path [, cold])]`**:
+/// - **`#[serialize]` / `#[serialize(into | try_into | with = fn_path | try_with = fn_path [, cold | hot])]`**:
 ///   Overrides which version is emitted during default serialization (useful for rolling
 ///   deployments). Bare `#[serialize]` and `#[serialize(into)]` convert via `From<&Self>` (or
 ///   `Clone` + `From<Self>`); `#[serialize(try_into)]` converts via `TryFrom<&Self>` (or `Clone` +
 ///   `TryFrom<Self>`); `#[serialize(with = fn_path)]` calls `fn(&Self) -> WireTy`; and
 ///   `#[serialize(try_with = fn_path)]` calls `fn(&Self) -> Result<WireTy, E>`. Adding `cold` (in
-///   either order, or bare `#[serialize(cold)]`) marks serialization cold. Defaults to the current
-///   version.
-/// - **`#[serializable]` / `#[serializable(into | try_into | with = fn_path | try_with = fn_path [, cold])]`**:
+///   either order, or bare `#[serialize(cold)]`) marks serialization cold; adding `hot` overrides
+///   a higher-level `cold` for serialization. Defaults to the current version.
+/// - **`#[serializable]` / `#[serializable(into | try_into | with = fn_path | try_with = fn_path [, cold | hot])]`**:
 ///   Marks a historical version entry as a valid runtime target for `BackwardsCompatSerialize::serialize_as_version`
 ///   and includes it in `BackwardsCompatSerialize::SERIALIZABLE_VERSIONS`. Supports the same four
-///   conversion modes and optional `cold` flag as `#[serialize(...)]`.
+///   conversion modes and optional `cold`/`hot` flags as `#[serialize(...)]`.
 /// - **`#[cfg(...)]`**: Conditionally compiles a historical or unversioned (`_`) version entry,
 ///   including its deserialization arm and inlined migration chain. Multiple
 ///   `#[cfg(...)]` attributes on an entry or along a path are combined with `all(...)`. Neither the

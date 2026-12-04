@@ -514,7 +514,7 @@ fn test_parse_args_unsupported_attributes_error() {
     .unwrap_err();
     assert_eq!(
         err_typo.to_string(),
-        "unsupported attribute `cgf` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported"
+        "unsupported attribute `cgf` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[hot]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported"
     );
 
     let err_serde = syn::parse2::<BackwardsCompatArgs>(quote::quote! {
@@ -526,7 +526,7 @@ fn test_parse_args_unsupported_attributes_error() {
     .unwrap_err();
     assert_eq!(
         err_serde.to_string(),
-        "unsupported attribute `serde` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported"
+        "unsupported attribute `serde` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[hot]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported"
     );
 
     let err_path = syn::parse2::<BackwardsCompatArgs>(quote::quote! {
@@ -539,7 +539,7 @@ fn test_parse_args_unsupported_attributes_error() {
     assert_eq!(
         err_path.to_string(),
         format!(
-            "unsupported attribute `{}` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported",
+            "unsupported attribute `{}` on version entry; only `#[cfg(...)]`, `#[cold]`, `#[hot]`, `#[current]`, `#[migrate(...)]`, `#[serialize]`, `#[serializable]`, `#[fallible]`, and `#[with(...)]` are supported",
             quote::quote!(foo::bar)
         )
     );
@@ -937,7 +937,7 @@ fn test_parse_and_validate_serialize_attr() {
     .unwrap_err();
     assert_eq!(
         err_bad_kw.to_string(),
-        "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[serialize(...)]`"
+        "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[serialize(...)]`"
     );
 
     let err_trailing = syn::parse2::<BackwardsCompatArgs>(quote::quote! {
@@ -955,7 +955,7 @@ fn test_parse_and_validate_serialize_attr() {
     .unwrap_err();
     assert_eq!(
         err_nv.to_string(),
-        "expected `#[serialize]`, `#[serialize(into)]`, `#[serialize(try_into)]`, `#[serialize(with = fn_path)]`, `#[serialize(try_with = fn_path)]`, or `#[serialize(..., cold)]`"
+        "expected `#[serialize]`, `#[serialize(into)]`, `#[serialize(try_into)]`, `#[serialize(with = fn_path)]`, `#[serialize(try_with = fn_path)]`, or `#[serialize(..., cold | hot)]`"
     );
 
     // #[serialize] on _
@@ -1379,7 +1379,7 @@ fn test_parse_and_validate_serializable_attr() {
     .unwrap_err();
     assert_eq!(
         err_kw.to_string(),
-        "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[serializable(...)]`"
+        "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[serializable(...)]`"
     );
 
     let err_trailing = syn::parse2::<BackwardsCompatArgs>(quote::quote! {
@@ -1406,7 +1406,7 @@ fn test_parse_and_validate_serializable_attr() {
     .unwrap_err();
     assert_eq!(
         err_nv.to_string(),
-        "expected `#[serializable]`, `#[serializable(into)]`, `#[serializable(try_into)]`, `#[serializable(with = fn_path)]`, `#[serializable(try_with = fn_path)]`, or `#[serializable(..., cold)]`"
+        "expected `#[serializable]`, `#[serializable(into)]`, `#[serializable(try_into)]`, `#[serializable(with = fn_path)]`, `#[serializable(try_with = fn_path)]`, or `#[serializable(..., cold | hot)]`"
     );
 }
 
@@ -1913,7 +1913,7 @@ fn test_parse_migrate_attr_all_four_forms() {
 
 #[test]
 fn test_parse_migrate_attr_invalid_and_duplicate_errors() {
-    let expected_forms = "expected `#[migrate(from)]`, `#[migrate(try_from)]`, `#[migrate(with = fn_path)]`, `#[migrate(try_with = fn_path)]`, or `#[migrate(..., cold)]`";
+    let expected_forms = "expected `#[migrate(from)]`, `#[migrate(try_from)]`, `#[migrate(with = fn_path)]`, `#[migrate(try_with = fn_path)]`, or `#[migrate(..., cold | hot)]`";
     for (tokens, expected_msg) in [
         (quote::quote!(versions(#[migrate] 1: V1)), expected_forms),
         (quote::quote!(versions(#[migrate = "from"] 1: V1)), expected_forms),
@@ -1923,7 +1923,7 @@ fn test_parse_migrate_attr_invalid_and_duplicate_errors() {
         ),
         (
             quote::quote!(versions(#[migrate(bogus)] 1: V1)),
-            "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[migrate(...)]`",
+            "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[migrate(...)]`",
         ),
         (
             quote::quote!(versions(#[migrate(from extra)] 1: V1)),
@@ -2131,11 +2131,11 @@ fn test_parse_serialize_and_serializable_unified_errors() {
         ),
         (
             quote::quote!(versions(#[serialize(bogus)] 1: V1)),
-            "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[serialize(...)]`",
+            "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[serialize(...)]`",
         ),
         (
             quote::quote!(versions(#[serialize = "v1"] 1: V1)),
-            "expected `#[serialize]`, `#[serialize(into)]`, `#[serialize(try_into)]`, `#[serialize(with = fn_path)]`, `#[serialize(try_with = fn_path)]`, or `#[serialize(..., cold)]`",
+            "expected `#[serialize]`, `#[serialize(into)]`, `#[serialize(try_into)]`, `#[serialize(with = fn_path)]`, `#[serialize(try_with = fn_path)]`, or `#[serialize(..., cold | hot)]`",
         ),
         (
             quote::quote!(versions(#[serializable(into extra)] 1: V1)),
@@ -2147,11 +2147,11 @@ fn test_parse_serialize_and_serializable_unified_errors() {
         ),
         (
             quote::quote!(versions(#[serializable(bogus)] 1: V1)),
-            "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[serializable(...)]`",
+            "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[serializable(...)]`",
         ),
         (
             quote::quote!(versions(#[serializable = "v1"] 1: V1)),
-            "expected `#[serializable]`, `#[serializable(into)]`, `#[serializable(try_into)]`, `#[serializable(with = fn_path)]`, `#[serializable(try_with = fn_path)]`, or `#[serializable(..., cold)]`",
+            "expected `#[serializable]`, `#[serializable(into)]`, `#[serializable(try_into)]`, `#[serializable(with = fn_path)]`, `#[serializable(try_with = fn_path)]`, or `#[serializable(..., cold | hot)]`",
         ),
     ] {
         let err = syn::parse2::<BackwardsCompatArgs>(tokens).unwrap_err();
@@ -2282,7 +2282,7 @@ fn test_parse_cold_errors() {
         ),
         (
             quote::quote!(versions(#[migrate()] 1: V1)),
-            "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[migrate(...)]`",
+            "expected `from`, `try_from`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[migrate(...)]`",
         ),
         (
             quote::quote!(versions(#[migrate(cold, cold)] 1: V1)),
@@ -2294,7 +2294,7 @@ fn test_parse_cold_errors() {
         ),
         (
             quote::quote!(versions(#[serialize()] 1: V1)),
-            "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, or `cold` inside `#[serialize(...)]`",
+            "expected `into`, `try_into`, `with = <fn_path>`, `try_with = <fn_path>`, `cold`, or `hot` inside `#[serialize(...)]`",
         ),
         (
             quote::quote!(versions(#[serialize(cold, cold)] 1: V1)),
@@ -2303,6 +2303,152 @@ fn test_parse_cold_errors() {
         (
             quote::quote!(versions(#[serializable(into, try_into)] 1: V1)),
             "duplicate conversion mode inside `#[serializable(...)]`",
+        ),
+    ] {
+        let err = syn::parse2::<BackwardsCompatArgs>(tokens).unwrap_err();
+        assert_eq!(err.to_string(), expected_msg);
+    }
+}
+
+#[test]
+fn test_parse_hot_overrides_container_and_entry_cold() {
+    // Container-level `cold` with entry-level `#[hot]`, per-attribute `hot` in either order,
+    // pipe aliases, untagged `_`, and `cold` specified after `versions(...)`.
+    let args: BackwardsCompatArgs = syn::parse2(quote::quote! {
+        versions(
+            #[hot] _: V0,
+            1: V1,
+            #[hot] #[serializable] 2 | 20: V2,
+            #[migrate(with = up_v3, hot)] #[serializable] 3: V3,
+            #[migrate(hot, try_from)] #[serializable(hot, try_with = to_v4)] 4: V4,
+            #[hot] #[serializable(into, cold)] 5: V5,
+            #[current] 6: Self,
+        ),
+        cold,
+    })
+    .unwrap();
+    assert!(args.cold);
+
+    let input = args
+        .into_input(
+            syn::parse_quote!(TargetModel),
+            syn::Visibility::Inherited,
+            syn::Generics::default(),
+        )
+        .unwrap();
+
+    // _: #[hot] -> warm de & ser
+    assert!(!input.versions[0].de_cold && !input.versions[0].ser_cold);
+    // 1: inherits container cold -> cold de & ser
+    assert!(input.versions[1].de_cold && input.versions[1].ser_cold);
+    // 2 and pipe alias 20: #[hot] -> warm de & ser
+    assert!(!input.versions[2].de_cold && !input.versions[2].ser_cold);
+    assert!(!input.versions[3].de_cold && !input.versions[3].ser_cold);
+    // 3: migrate(..., hot) + plain serializable -> warm de, cold ser
+    assert!(!input.versions[4].de_cold && input.versions[4].ser_cold);
+    assert!(input.versions[4].with_fn.is_some());
+    // 4: migrate(hot, try_from) + serializable(hot, try_with = ...) -> warm de & ser
+    assert!(!input.versions[5].de_cold && !input.versions[5].ser_cold && input.versions[5].fallible);
+    // 5: #[hot] + #[serializable(into, cold)] -> warm de, cold ser
+    assert!(!input.versions[6].de_cold && input.versions[6].ser_cold);
+    // 6: #[current] -> warm
+    assert!(!input.versions[7].de_cold && !input.versions[7].ser_cold);
+    assert!(!input.serialize_cold);
+
+    // Entry-level `#[cold]` overridden by per-attribute `hot` (no container-level `cold` needed)
+    let entry_args: BackwardsCompatArgs = syn::parse2(quote::quote! {
+        versions(
+            #[cold] #[migrate(hot)] #[serializable] 1: V1,
+            #[cold] #[serialize(into, hot)] 2: V2,
+            #[current] 3: Self,
+        )
+    })
+    .unwrap();
+    assert!(!entry_args.cold);
+    let entry_input = entry_args
+        .into_input(
+            syn::parse_quote!(TargetModel),
+            syn::Visibility::Inherited,
+            syn::Generics::default(),
+        )
+        .unwrap();
+    // 1: #[cold] + #[migrate(hot)] -> warm de, cold ser
+    assert!(!entry_input.versions[0].de_cold && entry_input.versions[0].ser_cold);
+    // 2: #[cold] + #[serialize(into, hot)] -> cold de, warm ser (and serialize_cold = false)
+    assert!(entry_input.versions[1].de_cold && !entry_input.versions[1].ser_cold);
+    assert!(!entry_input.serialize_cold);
+}
+
+#[test]
+fn test_parse_hot_errors() {
+    for (tokens, expected_msg) in [
+        (
+            quote::quote!(hot, versions(1: Self)),
+            "`hot` is only valid on version entries (`#[hot]`) or inside `#[migrate(...)]`, `#[serialize(...)]`, and `#[serializable(...)]` to override a higher-level `cold`",
+        ),
+        (
+            quote::quote!(cold, versions(#[hot(true)] 1: Self)),
+            "expected bare `#[hot]` attribute",
+        ),
+        (
+            quote::quote!(cold, versions(#[hot = true] 1: Self)),
+            "expected bare `#[hot]` attribute",
+        ),
+        (
+            quote::quote!(cold, versions(#[hot] #[hot] 1: Self)),
+            "duplicate `#[hot]` attribute on version entry",
+        ),
+        (
+            quote::quote!(cold, versions(#[cold] #[hot] 1: Self)),
+            "cannot combine `#[cold]` and `#[hot]` on the same version entry",
+        ),
+        (
+            quote::quote!(cold, versions(#[hot] #[cold] 1: Self)),
+            "cannot combine `#[cold]` and `#[hot]` on the same version entry",
+        ),
+        (
+            quote::quote!(versions(#[hot] 1: V1, 2: Self)),
+            "`#[hot]` requires container-level `cold` in `#[backwards_compat(cold, ...)]`",
+        ),
+        (
+            quote::quote!(versions(#[migrate(with = up, hot)] 1: V1, 2: Self)),
+            "`hot` inside `#[migrate(...)]` requires a higher-level `cold` (`#[backwards_compat(cold, ...)]` or entry-level `#[cold]`)",
+        ),
+        (
+            quote::quote!(versions(#[serialize(hot)] 1: V1, 2: Self)),
+            "`hot` inside `#[serialize(...)]` requires a higher-level `cold` (`#[backwards_compat(cold, ...)]` or entry-level `#[cold]`)",
+        ),
+        (
+            quote::quote!(versions(#[serializable(into, hot)] 1: V1, 2: Self)),
+            "`hot` inside `#[serializable(...)]` requires a higher-level `cold` (`#[backwards_compat(cold, ...)]` or entry-level `#[cold]`)",
+        ),
+        (
+            quote::quote!(cold, versions(#[migrate(hot, hot)] 1: V1, 2: Self)),
+            "duplicate `hot` option inside `#[migrate(...)]`",
+        ),
+        (
+            quote::quote!(cold, versions(#[migrate(cold, hot)] 1: V1, 2: Self)),
+            "cannot combine `cold` and `hot` inside `#[migrate(...)]`",
+        ),
+        (
+            quote::quote!(cold, versions(#[migrate(hot, cold)] 1: V1, 2: Self)),
+            "cannot combine `cold` and `hot` inside `#[migrate(...)]`",
+        ),
+        (
+            quote::quote!(cold, versions(#[serialize(hot, hot)] 1: V1, 2: Self)),
+            "duplicate `hot` option inside `#[serialize(...)]`",
+        ),
+        (
+            quote::quote!(cold, versions(#[serialize(cold, hot)] 1: V1, 2: Self)),
+            "cannot combine `cold` and `hot` inside `#[serialize(...)]`",
+        ),
+        (
+            quote::quote!(cold, versions(#[serializable(hot, cold)] 1: V1, 2: Self)),
+            "cannot combine `cold` and `hot` inside `#[serializable(...)]`",
+        ),
+        (
+            quote::quote!(cold, versions(#[serialize(cold)] #[serializable(hot)] 1: V1, 2: Self)),
+            "cannot combine `cold` and `hot` across `#[serialize(...)]` and `#[serializable(...)]` on the same version entry",
         ),
     ] {
         let err = syn::parse2::<BackwardsCompatArgs>(tokens).unwrap_err();
