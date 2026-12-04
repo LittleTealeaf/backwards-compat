@@ -82,10 +82,6 @@ serde_yaml_ng = "0.10"
 thiserror = "2.0"
 toml = "1.1"
 
-[[example]]
-name = "schemars_schema"
-required-features = ["schemars"]
-
 [[bench]]
 name = "serde_bench"
 harness = false
