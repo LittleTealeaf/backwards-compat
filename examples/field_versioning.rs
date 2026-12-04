@@ -95,9 +95,8 @@ fn main() {
     );
 
     // 2. Combined container + field versioning.
-    let env_json = black_box(
-        r#"{"version":2,"name":"service-alpha","endpoint":{"v":1,"data":{"host":"10.0.0.1"}}}"#,
-    );
+    let env_json =
+        black_box(r#"{"version":2,"name":"service-alpha","endpoint":{"v":1,"data":{"host":"10.0.0.1"}}}"#);
     let env: Envelope = serde_json::from_str(env_json).expect("Envelope with v1 endpoint");
     assert_eq!(
         env.endpoint.port, 8080,
@@ -106,10 +105,8 @@ fn main() {
     let _encoded_env = black_box(serde_json::to_string(black_box(&env)).expect("serialize env"));
 
     // 3. Enum variant field-level versioning.
-    let target: Target = serde_json::from_str(black_box(
-        r#"{"Direct":{"v":1,"data":{"host":"10.0.0.2"}}}"#,
-    ))
-    .expect("Target::Direct with v1 endpoint");
+    let target: Target = serde_json::from_str(black_box(r#"{"Direct":{"v":1,"data":{"host":"10.0.0.2"}}}"#))
+        .expect("Target::Direct with v1 endpoint");
     assert_eq!(
         target,
         Target::Direct(Endpoint {
