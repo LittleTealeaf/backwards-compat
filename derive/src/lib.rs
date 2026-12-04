@@ -924,10 +924,17 @@ fn backwards_compat_impl(
     }
 
     if needs_shadow_wire {
+        let internal_tag =
+            (!input.external && input.content_field.is_none() && !input.serialize_version.is_untagged())
+                .then(|| shadow::InternalTagSpec {
+                    tag_field: &input.tag_field,
+                    is_string_tag: matches!(input.serialize_version, parse::VersionTag::String(_)),
+                });
         let shadow_opts = shadow::ShadowWireOptions {
             serialize: input.serialize,
             deserialize: input.deserialize,
             derive_json_schema,
+            internal_tag,
         };
         let built = match shadow_source {
             PreparedShadowSource::Struct(item_struct) => {
@@ -945,6 +952,7 @@ fn backwards_compat_impl(
             borrowed_ty_in_helper: built.borrowed_ty_in_helper,
             construct_borrowed: built.construct_borrowed,
             is_unit_struct: built.is_unit_struct,
+            direct_internal_tag: built.direct_internal_tag,
         };
 
         let codegen_tokens = match codegen::generate_backwards_compat(

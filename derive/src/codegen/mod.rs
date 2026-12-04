@@ -65,6 +65,7 @@ pub struct ShadowWireInfo<'a> {
     pub borrowed_ty_in_helper: TokenStream,
     pub construct_borrowed: TokenStream,
     pub is_unit_struct: bool,
+    pub direct_internal_tag: bool,
 }
 
 #[derive(Debug, Clone, Copy)]

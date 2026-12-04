@@ -206,6 +206,7 @@ fn test_build_enum_shadow_wire_mixed_variants_generics_and_cfg() {
             serialize: true,
             deserialize: true,
             derive_json_schema: false,
+            internal_tag: None,
         },
     );
     assert!(!built.is_unit_struct);
@@ -251,6 +252,7 @@ fn test_build_enum_shadow_wire_all_unit_no_wire_lifetime() {
             serialize: true,
             deserialize: true,
             derive_json_schema: false,
+            internal_tag: None,
         },
     );
     assert!(!built.is_unit_struct);
@@ -279,6 +281,7 @@ fn test_build_enum_shadow_wire_empty_enum() {
             serialize: true,
             deserialize: true,
             derive_json_schema: false,
+            internal_tag: None,
         },
     );
     assert!(!built.is_unit_struct);
@@ -867,6 +870,7 @@ fn test_build_struct_shadow_wire_conditional_emission() {
         serialize: false,
         deserialize: true,
         derive_json_schema: false,
+        internal_tag: None,
     };
     for (item, specs, expected_de_with) in [
         (
@@ -907,6 +911,7 @@ fn test_build_struct_shadow_wire_conditional_emission() {
         serialize: true,
         deserialize: false,
         derive_json_schema: false,
+        internal_tag: None,
     };
     for (item, specs, expected_ser_with) in [
         (
@@ -974,6 +979,7 @@ fn test_build_enum_shadow_wire_conditional_emission() {
         serialize: false,
         deserialize: true,
         derive_json_schema: false,
+        internal_tag: None,
     };
     for (item, specs, has_field_compat) in [
         (&mixed, mixed_specs.as_slice(), true),
@@ -1007,6 +1013,7 @@ fn test_build_enum_shadow_wire_conditional_emission() {
         serialize: true,
         deserialize: false,
         derive_json_schema: false,
+        internal_tag: None,
     };
     for (item, specs, has_field_compat) in [
         (&mixed, mixed_specs.as_slice(), true),
@@ -1043,6 +1050,7 @@ fn test_shadow_wire_deserialize_false_with_json_schema() {
         serialize: true,
         deserialize: false,
         derive_json_schema: true,
+        internal_tag: None,
     };
 
     // Struct with field-compat field

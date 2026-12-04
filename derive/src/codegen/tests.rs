@@ -105,6 +105,7 @@ fn test_generate_backwards_compat_target_is_wire_with_shadow() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
     let generated = generate_for_test(&input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
     let rendered = generated.to_string();
@@ -351,6 +352,7 @@ fn test_generate_backwards_compat_gated_untagged_self_with_shadow() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     let generated = generate_for_test(&input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
@@ -462,6 +464,7 @@ fn test_generate_backwards_compat_serialize_helper_variants() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire),
         construct_borrowed: quote!(TargetModelBorrowedWire),
         is_unit_struct: true,
+        direct_internal_tag: false,
     };
     let unit_gen = generate_for_test(&unit_input, SelfWireMode::Shadow(&unit_shadow), None).unwrap();
     let unit_rendered = unit_gen.to_string();
@@ -529,6 +532,7 @@ fn test_generate_backwards_compat_one_step_with_fn_in_match_arm() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     // Infallible 1-step #[with(convert_v1)]
@@ -658,6 +662,7 @@ fn test_generate_backwards_compat_explicit_self_uses_shadow_without_duplicate() 
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     let generated = generate_for_test(&input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
@@ -698,6 +703,7 @@ fn test_generate_backwards_compat_dump_string_shadow_and_missing_shadow_guards()
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
     let str_gen = generate_for_test(&str_shadow_input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
     let str_rendered = str_gen.to_string();
@@ -841,6 +847,7 @@ fn test_generate_backwards_compat_serialize_and_serializable_arms() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     let input = parse_test_input(quote! {
@@ -918,6 +925,7 @@ fn test_generate_backwards_compat_schemars_internal_and_adjacent() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
     let dag_plan = resolve_dag(&internal).unwrap();
     let generated = generate_backwards_compat(
@@ -1094,6 +1102,7 @@ fn test_generate_backwards_compat_schemars_with_serialize_or_deserialize_false()
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     // serialize = false with JsonSchema
@@ -1155,6 +1164,7 @@ fn test_generate_backwards_compat_deserialize_false_unconditional_before_cfg_not
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
 
     // Internal tagging
@@ -1884,6 +1894,7 @@ fn test_emit_duplicate_type_inheritance_deprecation_warnings() {
         borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
         construct_borrowed: quote!(TargetModelBorrowedWire {}),
         is_unit_struct: false,
+        direct_internal_tag: false,
     };
     let pipe_input = parse_test_input(quote! {
         versions = [
@@ -1921,16 +1932,44 @@ fn test_codegen_reverse_dag_ordering_and_cold_outlining() {
         .find("fn dispatch_tagged")
         .expect("dispatch_tagged present");
     let dispatch_slice = &rendered[match_start..];
-    let p4 = dispatch_slice.find("4u64 =>").expect("4u64 arm");
-    let p3 = dispatch_slice.find("3u64 =>").expect("3u64 arm");
-    let p2 = dispatch_slice.find("2u64 =>").expect("2u64 arm");
-    let p1 = dispatch_slice.find("1u64 =>").expect("1u64 arm");
-    assert!(p4 < p3 && p3 < p2 && p2 < p1, "expected 4 -> 3 -> 2 -> 1 order");
+    let p4 = dispatch_slice
+        .find("4u64 =>")
+        .expect("4u64 arm in dispatch_tagged");
+    let p3 = dispatch_slice
+        .find("3u64 =>")
+        .expect("3u64 arm in dispatch_tagged");
+    let p_cold = dispatch_slice
+        .find("Self :: __bc_de_cold")
+        .expect("single cold fallback in dispatch_tagged");
+    assert!(
+        p4 < p3 && p3 < p_cold,
+        "expected warm 4 -> 3 -> __bc_de_cold order"
+    );
 
-    // Cold arms call outlined #[cold] #[inline(never)] helpers on __BcVisitor
-    assert!(rendered.contains("# [cold] # [inline (never)] fn __bc_de_cold_"));
-    // Cold serializable arm calls outlined #[cold] #[inline(never)] helper function
-    assert!(rendered.contains("# [cold] # [inline (never)] # [allow (dead_code , reason = \"internal cold serialization helper\")] fn __bc_ser_cold_"));
+    // All cold arms live inside a single #[cold] #[inline(never)] fn __bc_de_cold on __BcVisitor
+    let cold_de_start = rendered
+        .find("# [cold] # [inline (never)] fn __bc_de_cold <")
+        .expect("single __bc_de_cold present");
+    let cold_de_slice = &rendered[cold_de_start..];
+    let p2 = cold_de_slice.find("2u64 =>").expect("2u64 arm in __bc_de_cold");
+    let p1 = cold_de_slice.find("1u64 =>").expect("1u64 arm in __bc_de_cold");
+    assert!(
+        p2 < p1,
+        "expected cold reverse-DAG 2 -> 1 order inside __bc_de_cold"
+    );
+    assert!(
+        !rendered.contains("__bc_de_cold_"),
+        "should not emit per-arm cold helpers"
+    );
+
+    // Cold serializable arms live inside a single #[cold] #[inline(never)] fn __bc_ser_cold
+    assert!(rendered.contains("trait __BcSerCold"));
+    assert!(rendered.contains("# [cold] # [inline (never)] fn __bc_ser_cold <"));
+    assert!(
+        !rendered.contains("__bc_ser_cold_"),
+        "should not emit per-arm cold ser helpers"
+    );
+
     // Cold-only migration helpers are marked #[cold], shared warm suffix is NOT
     assert!(rendered.contains(
         "# [cold] # [allow (dead_code , reason = \"internal migration helper\")] fn __bc_migrate_"
@@ -1968,7 +2007,11 @@ fn test_codegen_external_cold_preserves_wire_indices_and_reorders_str() {
     let s2 = from_str_slice.find("\"2\" =>").expect("\"2\" arm");
     let s1 = from_str_slice.find("\"1\" =>").expect("\"1\" arm");
     assert!(s3 < s2 && s2 < s1, "expected external from_str order 3 -> 2 -> 1");
-    assert!(rendered.contains("# [cold] # [inline (never)] fn __bc_de_ext_cold_"));
+    assert!(rendered.contains("# [cold] # [inline (never)] fn __bc_de_ext_cold <"));
+    assert!(
+        !rendered.contains("__bc_de_ext_cold_"),
+        "should not emit per-arm external cold helpers"
+    );
 }
 
 #[test]
@@ -1984,14 +2027,22 @@ fn test_codegen_cold_on_current_marks_serialize_cold() {
     let rendered = generated.to_string();
     syn::parse2::<syn::File>(generated).unwrap();
 
-    // Warm v1 comes before cold #[current] v2 in dispatch_tagged
+    // Warm v1 is matched in dispatch_tagged, while cold #[current] v2 is delegated to __bc_de_cold
     let match_start = rendered
         .find("fn dispatch_tagged")
         .expect("dispatch_tagged present");
     let dispatch_slice = &rendered[match_start..];
-    let p1 = dispatch_slice.find("1u64 =>").expect("1u64 arm");
-    let p2 = dispatch_slice.find("2u64 =>").expect("2u64 arm");
-    assert!(p1 < p2, "warm v1 should precede cold current v2");
+    let p1 = dispatch_slice
+        .find("1u64 =>")
+        .expect("1u64 arm in dispatch_tagged");
+    let p_cold = dispatch_slice
+        .find("Self :: __bc_de_cold")
+        .expect("__bc_de_cold fallback in dispatch_tagged");
+    assert!(p1 < p_cold, "warm v1 should precede cold fallback");
+    let cold_de_start = rendered
+        .find("# [cold] # [inline (never)] fn __bc_de_cold <")
+        .expect("__bc_de_cold present");
+    assert!(rendered[cold_de_start..].contains("2u64 =>"));
     // Default Serialize::serialize gets #[cold]
     assert!(rendered.contains("# [cold] fn serialize < __S >"));
 }

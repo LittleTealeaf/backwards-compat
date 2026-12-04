@@ -129,9 +129,19 @@ jobs:
   bench:
     name: Benchmarks
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout Base Branch
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          path: base-repo
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
@@ -143,11 +153,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf target/criterion
-          cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300 \
+          rm -rf target/criterion "$RUNNER_TEMP/criterion-head"
+          cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 0.5 --sample-size 300 \
             | tee target/bench_output.txt
+          mv target/criterion "$RUNNER_TEMP/criterion-head"
+
+      - name: Run Base Benchmarks
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf target/criterion "$RUNNER_TEMP/criterion-base"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+            cargo bench --manifest-path base-repo/Cargo.toml --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 0.5 --sample-size 300
+          mv target/criterion "$RUNNER_TEMP/criterion-base"
+
+      - name: Restore Head Criterion Results
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf target/criterion
+          mv "$RUNNER_TEMP/criterion-head" target/criterion
 
       - name: Write Benchmark Summary
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
@@ -159,68 +188,8 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Criterion Results
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: criterion-head
-          path: |
-            target/criterion
-            target/bench_output.txt
-
-  bench-base:
-    name: Base Benchmarks
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Base Branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.base_ref }}
-
-      - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          toolchain: stable
-          cache-key: bench-base
-
-      - name: Run Base Benchmarks
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf target/criterion
-          cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 1 --sample-size 300
-
-      - name: Upload Base Criterion Results
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: criterion-base
-          path: target/criterion
-          retention-days: 1
-
-  bench-compare:
-    name: Benchmark Comparison
-    if: github.event_name == 'pull_request'
-    needs:
-      - bench
-      - bench-base
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - name: Download PR Criterion Results
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: criterion-head
-          path: criterion-head
-
-      - name: Download Base Criterion Results
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: criterion-base
-          path: criterion-base
-
       - name: Format Benchmark Comparison
+        if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
         shell: bash
@@ -263,13 +232,10 @@ jobs:
                   estimates[bench_name] = (mean, ci_low, ci_high)
               return estimates
 
-          # `criterion-head` contains `criterion/` and `bench_output.txt` (from multi-path upload)
-          head_root = Path("criterion-head/criterion")
-          if not head_root.is_dir():
-              head_root = Path("criterion-head")
-          base_root = Path("criterion-base")
+          head_root = Path("target/criterion")
+          base_root = runner_temp / "criterion-base"
 
-          raw_output_path = Path("criterion-head/bench_output.txt")
+          raw_output_path = Path("target/bench_output.txt")
           raw_output = raw_output_path.read_text(encoding="utf-8") if raw_output_path.exists() else ""
 
           head_est = load_estimates(head_root)
@@ -355,6 +321,7 @@ jobs:
           PY
 
       - name: Post Sticky PR Comment
+        if: github.event_name == 'pull_request'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -397,6 +364,14 @@ jobs:
                 throw err;
               }
             }
+
+      - name: Upload Criterion Results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: criterion-head
+          path: |
+            target/criterion
+            target/bench_output.txt
 
   coverage:
     name: Test Coverage
@@ -493,8 +468,6 @@ jobs:
       - msrv
       - docs-check
       - bench
-      - bench-base
-      - bench-compare
       - coverage
       - binary-size
     if: always()
