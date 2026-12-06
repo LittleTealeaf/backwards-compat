@@ -1,8 +1,9 @@
 use super::adjacent::drain_map;
 use super::keys::{AdjacentKey, AdjacentKeyResult, InternalKey, InternalKeyResult};
 use super::map_de::RemainingMapDeserializer;
-use crate::de::content::{Content, ContentDeserializer};
+use crate::de::content::{Content, ContentRefDeserializer, MapRefDeserializer};
 use crate::de::tag::{IntTagOrContent, StrTag, StrTagOrContent};
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
@@ -70,12 +71,19 @@ impl<'de> TagMode<'de> for StrTagMode {
 }
 
 /// Dispatch target for tagged deserialization from a `Deserializer`.
-pub trait InternalMapDispatch<'de, TM: TagMode<'de>> {
-    /// Final domain (or [`crate::Migrated`]) output type.
+pub trait InternalMapDispatch<'de, TM: TagMode<'de>>: Sized {
+    /// Final domain output type.
     type Value;
 
+    /// Validates a version `tag` before buffering remaining entries on the out-of-order
+    /// internal-tag path, preserving fail-fast error behavior on unknown tags.
+    #[inline]
+    fn validate_tag(_tag: TM::TagArg<'_>) -> Result<(), de::value::Error> {
+        Ok(())
+    }
+
     /// Dispatches deserialization for a matched version `tag`.
-    fn dispatch_tagged<D>(tag: TM::TagArg<'_>, deserializer: D) -> Result<Self::Value, D::Error>
+    fn dispatch_tagged<D>(self, tag: TM::TagArg<'_>, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>;
 }
@@ -84,51 +92,143 @@ pub trait InternalMapDispatch<'de, TM: TagMode<'de>> {
 /// appears before the content field in a map.
 pub trait AdjacentMapDispatch<'de, TM: TagMode<'de>>: InternalMapDispatch<'de, TM> {
     /// Streams the remaining map entries directly into the versioned content type.
-    fn dispatch_adjacent_streaming<A>(tag: TM::TagArg<'_>, map: &mut A) -> Result<Self::Value, A::Error>
+    fn dispatch_adjacent_streaming<A>(
+        self,
+        tag: TM::TagArg<'_>,
+        map: &mut A,
+    ) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>;
 }
 
 type MapEntry<'de> = (Content<'de>, Content<'de>);
+type MapEntries<'de> = Vec<MapEntry<'de>>;
+type InternalScanOutput<'de, Tag> = (Tag, Option<MapEntries<'de>>);
 
 enum InternalScanResult<'de, Tag> {
-    Tagged(Tag, Vec<MapEntry<'de>>),
-    Untagged(alloc::boxed::Box<[MapEntry<'de>]>),
+    TaggedStreaming(Tag),
+    TaggedPrefix(Tag, MapEntries<'de>),
+    Untagged(MapEntries<'de>),
 }
 
 enum AdjacentScanResult<'de, Tag> {
     TaggedStreaming(Tag),
     TaggedBuffered(Tag, Content<'de>),
-    Untagged(alloc::boxed::Box<[MapEntry<'de>]>),
+    Untagged(MapEntries<'de>),
 }
 
-/// Non-`H`-generic scanner for internally-tagged maps (without untagged fallback).
-/// Monomorphized once per `(TM, A)` instead of once per `(TM, H, A)`.
-fn scan_internal_map<'de, TM, A>(
+/// Cold-path continuation of [`scan_internal_map`] when the first key is not `tag_field`.
+///
+/// Buffers entries seen before `tag_field` and stops immediately upon reading the version tag
+/// so the caller can fail fast on unknown tags before draining remaining entries.
+#[cold]
+#[inline(never)]
+fn scan_internal_map_prefix<'de, TM, A>(
     map: &mut A,
     tag_field: &'static str,
-) -> Result<(TM::OwnedTag, Vec<MapEntry<'de>>), A::Error>
+    first_key: Content<'de>,
+) -> Result<InternalScanOutput<'de, TM::OwnedTag>, A::Error>
 where
     TM: TagMode<'de>,
     A: MapAccess<'de>,
 {
-    let mut prefix: Vec<(Content<'de>, Content<'de>)> = Vec::new();
+    let mut entries: Vec<MapEntry<'de>> =
+        Vec::with_capacity(super::cautious_size_hint::<MapEntry<'de>>(map.size_hint()).saturating_add(1));
+    let first_val = map.next_value::<Content<'de>>()?;
+    entries.push((first_key, first_val));
+
     while let Some(key) = map.next_key_seed(InternalKey::new(tag_field))? {
         match key {
             InternalKeyResult::Tag => {
                 let tag = map.next_value::<TM::OwnedTag>()?;
-                return Ok((tag, prefix));
+                return Ok((tag, Some(entries)));
             }
             InternalKeyResult::Other(k) => {
                 let v = map.next_value::<Content<'de>>()?;
-                prefix.push((k, v));
+                entries.push((k, v));
             }
         }
     }
     Err(de::Error::missing_field(tag_field))
 }
 
+/// Non-`H`-generic helper that drains remaining entries of `map` into `entries`
+/// after an out-of-order tag has been validated.
+#[cold]
+#[inline(never)]
+fn finish_buffer_map<'de, A>(
+    mut entries: Vec<MapEntry<'de>>,
+    map: &mut A,
+) -> Result<MapEntries<'de>, A::Error>
+where
+    A: MapAccess<'de>,
+{
+    while let Some(kv) = map.next_entry::<Content<'de>, Content<'de>>()? {
+        entries.push(kv);
+    }
+    Ok(entries)
+}
+
+/// Non-`H`-generic scanner for internally-tagged maps (without untagged fallback).
+/// Monomorphized once per `(TM, A)` instead of once per `(TM, H, A)`.
+///
+/// Fast-paths when `tag_field` is the first key with zero heap allocation.
+fn scan_internal_map<'de, TM, A>(
+    map: &mut A,
+    tag_field: &'static str,
+) -> Result<InternalScanOutput<'de, TM::OwnedTag>, A::Error>
+where
+    TM: TagMode<'de>,
+    A: MapAccess<'de>,
+{
+    let Some(first_key) = map.next_key_seed(InternalKey::new(tag_field))? else {
+        return Err(de::Error::missing_field(tag_field));
+    };
+    match first_key {
+        InternalKeyResult::Tag => {
+            let tag = map.next_value::<TM::OwnedTag>()?;
+            Ok((tag, None))
+        }
+        InternalKeyResult::Other(k) => scan_internal_map_prefix::<TM, A>(map, tag_field, k),
+    }
+}
+
+/// Cold-path continuation of [`scan_internal_map_untagged`] when the first entry is not a valid tag.
+#[cold]
+#[inline(never)]
+fn scan_internal_map_untagged_prefix<'de, TM, A>(
+    map: &mut A,
+    tag_field: &'static str,
+    first_entry: MapEntry<'de>,
+) -> Result<InternalScanResult<'de, TM::OwnedTag>, A::Error>
+where
+    TM: TagMode<'de>,
+    A: MapAccess<'de>,
+{
+    let mut entries: Vec<MapEntry<'de>> =
+        Vec::with_capacity(super::cautious_size_hint::<MapEntry<'de>>(map.size_hint()).saturating_add(1));
+    entries.push(first_entry);
+
+    while let Some(key) = map.next_key_seed(InternalKey::new(tag_field))? {
+        match key {
+            InternalKeyResult::Tag => match TM::into_tag_or_other(map.next_value::<TM::TagOrContent>()?) {
+                Ok(tag) => return Ok(InternalScanResult::TaggedPrefix(tag, entries)),
+                Err(other) => {
+                    entries.push((Content::Str(tag_field), other));
+                }
+            },
+            InternalKeyResult::Other(k) => {
+                let v = map.next_value::<Content<'de>>()?;
+                entries.push((k, v));
+            }
+        }
+    }
+    Ok(InternalScanResult::Untagged(entries))
+}
+
 /// Non-`H`-generic scanner for internally-tagged maps with untagged fallback.
+///
+/// Fast-paths when `tag_field` is the first key and has a valid tag with zero heap allocation.
 fn scan_internal_map_untagged<'de, TM, A>(
     map: &mut A,
     tag_field: &'static str,
@@ -137,22 +237,20 @@ where
     TM: TagMode<'de>,
     A: MapAccess<'de>,
 {
-    let mut prefix: Vec<(Content<'de>, Content<'de>)> = Vec::new();
-    while let Some(key) = map.next_key_seed(InternalKey::new(tag_field))? {
-        match key {
-            InternalKeyResult::Tag => match TM::into_tag_or_other(map.next_value::<TM::TagOrContent>()?) {
-                Ok(tag) => return Ok(InternalScanResult::Tagged(tag, prefix)),
-                Err(other) => {
-                    prefix.push((Content::Str(tag_field), other));
-                }
-            },
-            InternalKeyResult::Other(k) => {
-                let v = map.next_value::<Content<'de>>()?;
-                prefix.push((k, v));
-            }
+    let Some(first_key) = map.next_key_seed(InternalKey::new(tag_field))? else {
+        return Ok(InternalScanResult::Untagged(Vec::new()));
+    };
+    let first_entry = match first_key {
+        InternalKeyResult::Tag => match TM::into_tag_or_other(map.next_value::<TM::TagOrContent>()?) {
+            Ok(tag) => return Ok(InternalScanResult::TaggedStreaming(tag)),
+            Err(other) => (Content::Str(tag_field), other),
+        },
+        InternalKeyResult::Other(k) => {
+            let v = map.next_value::<Content<'de>>()?;
+            (k, v)
         }
-    }
-    Ok(InternalScanResult::Untagged(prefix.into_boxed_slice()))
+    };
+    scan_internal_map_untagged_prefix::<TM, A>(map, tag_field, first_entry)
 }
 
 /// Non-`H`-generic scanner for adjacently-tagged maps (without untagged fallback).
@@ -166,7 +264,7 @@ where
     A: MapAccess<'de>,
 {
     let mut buffered_content: Option<Content<'de>> = None;
-    while let Some(key) = map.next_key_seed(AdjacentKey::new(tag_field, content_field, false))? {
+    while let Some(key) = map.next_key_seed(AdjacentKey::<false>::new(tag_field, content_field))? {
         match key {
             AdjacentKeyResult::Tag => {
                 let tag = map.next_value::<TM::OwnedTag>()?;
@@ -199,7 +297,7 @@ where
     let mut prefix: Vec<(Content<'de>, Content<'de>)> = Vec::new();
     let mut buffered_content_idx: Option<usize> = None;
 
-    while let Some(key) = map.next_key_seed(AdjacentKey::new(tag_field, content_field, true))? {
+    while let Some(key) = map.next_key_seed(AdjacentKey::<true>::new(tag_field, content_field))? {
         match key {
             AdjacentKeyResult::Tag => match TM::into_tag_or_other(map.next_value::<TM::TagOrContent>()?) {
                 Ok(tag) => {
@@ -230,38 +328,76 @@ where
         }
     }
 
-    Ok(AdjacentScanResult::Untagged(prefix.into_boxed_slice()))
+    Ok(AdjacentScanResult::Untagged(prefix))
 }
 
 #[cold]
 #[inline(never)]
-fn dispatch_buffered_tagged<'de, TM, H, E>(tag: TM::TagArg<'_>, content: Content<'de>) -> Result<H::Value, E>
+fn dispatch_buffered_internal_map<'de, TM, H, E>(
+    handler: H,
+    tag: TM::TagArg<'_>,
+    entries: &[MapEntry<'de>],
+) -> Result<H::Value, E>
 where
     TM: TagMode<'de>,
     H: InternalMapDispatch<'de, TM>,
     E: de::Error,
 {
-    H::dispatch_tagged(tag, ContentDeserializer::<de::value::Error>::new(content)).map_err(de::Error::custom)
+    handler
+        .dispatch_tagged(
+            tag,
+            RemainingMapDeserializer::from_map_access(MapRefDeserializer::<de::value::Error>::new(entries)),
+        )
+        .map_err(de::Error::custom)
 }
 
-/// Scans an internally-tagged map (without untagged fallback), buffering only
-/// prefix entries seen before `tag_field` and streaming the rest.
-pub fn visit_internal_map<'de, TM, H, A>(mut map: A, tag_field: &'static str) -> Result<H::Value, A::Error>
+#[cold]
+#[inline(never)]
+fn dispatch_buffered_tagged<'de, TM, H, E>(
+    handler: H,
+    tag: TM::TagArg<'_>,
+    content: &Content<'de>,
+) -> Result<H::Value, E>
+where
+    TM: TagMode<'de>,
+    H: InternalMapDispatch<'de, TM>,
+    E: de::Error,
+{
+    handler
+        .dispatch_tagged(tag, ContentRefDeserializer::<de::value::Error>::new(content))
+        .map_err(de::Error::custom)
+}
+
+/// Scans an internally-tagged map (without untagged fallback).
+///
+/// Streams directly with zero allocation when `tag_field` appears first, and
+/// falls back to format-erased buffered dispatch when `tag_field` appears later.
+pub fn visit_internal_map<'de, TM, H, A>(
+    handler: H,
+    mut map: A,
+    tag_field: &'static str,
+) -> Result<H::Value, A::Error>
 where
     TM: TagMode<'de>,
     H: InternalMapDispatch<'de, TM>,
     A: MapAccess<'de>,
 {
-    let (tag, prefix) = scan_internal_map::<TM, A>(&mut map, tag_field)?;
-    H::dispatch_tagged(
-        TM::as_arg(&tag),
-        RemainingMapDeserializer::new_chained(prefix, map),
-    )
+    match scan_internal_map::<TM, A>(&mut map, tag_field)? {
+        (tag, None) => handler.dispatch_tagged(TM::as_arg(&tag), RemainingMapDeserializer::new(map)),
+        (tag, Some(prefix)) => {
+            let tag_arg = TM::as_arg(&tag);
+            H::validate_tag(tag_arg).map_err(de::Error::custom)?;
+            let entries = finish_buffer_map(prefix, &mut map)?;
+            dispatch_buffered_internal_map::<TM, H, A::Error>(handler, TM::as_arg(&tag), &entries)
+        }
+    }
 }
 
-/// Scans an internally-tagged map with untagged fallback, invoking `fallback`
-/// with the buffered [`Content::Map`] if no valid version tag is encountered.
+/// Scans an internally-tagged map with untagged fallback, streaming directly when
+/// `tag_field` appears first and invoking `fallback` with the buffered
+/// [`Content::Map`] if no valid version tag is encountered.
 pub fn visit_internal_map_untagged<'de, TM, H, A, F>(
+    handler: H,
     mut map: A,
     tag_field: &'static str,
     fallback: F,
@@ -270,20 +406,25 @@ where
     TM: TagMode<'de>,
     H: InternalMapDispatch<'de, TM>,
     A: MapAccess<'de>,
-    F: FnOnce(Content<'de>) -> Result<H::Value, A::Error>,
+    F: FnOnce(H, Content<'de>) -> Result<H::Value, A::Error>,
 {
     match scan_internal_map_untagged::<TM, A>(&mut map, tag_field)? {
-        InternalScanResult::Tagged(tag, prefix) => H::dispatch_tagged(
-            TM::as_arg(&tag),
-            RemainingMapDeserializer::new_chained(prefix, map),
-        ),
-        InternalScanResult::Untagged(entries) => fallback(Content::Map(entries)),
+        InternalScanResult::TaggedStreaming(tag) => {
+            handler.dispatch_tagged(TM::as_arg(&tag), RemainingMapDeserializer::new(map))
+        }
+        InternalScanResult::TaggedPrefix(tag, prefix) => {
+            H::validate_tag(TM::as_arg(&tag)).map_err(de::Error::custom)?;
+            let entries = finish_buffer_map(prefix, &mut map)?;
+            dispatch_buffered_internal_map::<TM, H, A::Error>(handler, TM::as_arg(&tag), &entries)
+        }
+        InternalScanResult::Untagged(entries) => fallback(handler, Content::Map(Box::new(entries))),
     }
 }
 
 /// Scans an adjacently-tagged map (without untagged fallback), streaming
 /// content directly when `tag_field` precedes `content_field`.
 pub fn visit_adjacent_map<'de, TM, H, A>(
+    handler: H,
     mut map: A,
     tag_field: &'static str,
     content_field: &'static str,
@@ -295,8 +436,8 @@ where
 {
     let (tag, buffered_content) = scan_adjacent_map::<TM, A>(&mut map, tag_field, content_field)?;
     let res = match buffered_content {
-        Some(content) => dispatch_buffered_tagged::<TM, H, A::Error>(TM::as_arg(&tag), content)?,
-        None => H::dispatch_adjacent_streaming(TM::as_arg(&tag), &mut map)?,
+        Some(content) => dispatch_buffered_tagged::<TM, H, A::Error>(handler, TM::as_arg(&tag), &content)?,
+        None => handler.dispatch_adjacent_streaming(TM::as_arg(&tag), &mut map)?,
     };
     drain_map(&mut map)?;
     Ok(res)
@@ -305,6 +446,7 @@ where
 /// Scans an adjacently-tagged map with untagged fallback, invoking `fallback`
 /// with the buffered [`Content::Map`] if no valid version tag is encountered.
 pub fn visit_adjacent_map_untagged<'de, TM, H, A, F>(
+    handler: H,
     mut map: A,
     tag_field: &'static str,
     content_field: &'static str,
@@ -314,20 +456,20 @@ where
     TM: TagMode<'de>,
     H: AdjacentMapDispatch<'de, TM>,
     A: MapAccess<'de>,
-    F: FnOnce(Content<'de>) -> Result<H::Value, A::Error>,
+    F: FnOnce(H, Content<'de>) -> Result<H::Value, A::Error>,
 {
     match scan_adjacent_map_untagged::<TM, A>(&mut map, tag_field, content_field)? {
         AdjacentScanResult::TaggedBuffered(tag, content) => {
-            let res = dispatch_buffered_tagged::<TM, H, A::Error>(TM::as_arg(&tag), content)?;
+            let res = dispatch_buffered_tagged::<TM, H, A::Error>(handler, TM::as_arg(&tag), &content)?;
             drain_map(&mut map)?;
             Ok(res)
         }
         AdjacentScanResult::TaggedStreaming(tag) => {
-            let res = H::dispatch_adjacent_streaming(TM::as_arg(&tag), &mut map)?;
+            let res = handler.dispatch_adjacent_streaming(TM::as_arg(&tag), &mut map)?;
             drain_map(&mut map)?;
             Ok(res)
         }
-        AdjacentScanResult::Untagged(entries) => fallback(Content::Map(entries)),
+        AdjacentScanResult::Untagged(entries) => fallback(handler, Content::Map(Box::new(entries))),
     }
 }
 
@@ -336,12 +478,15 @@ where
 // ---------------------------------------------------------------------------
 
 /// Dispatch trait for externally-tagged version variant identifier enums.
+///
+/// Non-generic over the deserializer error type so variant lookup tables and
+/// error formatting are monomorphized once per model rather than per format.
 pub trait ExtField: Sized {
-    /// Resolves a positional `u64` variant index.
-    fn from_u64<E: de::Error>(v: u64, expected: &dyn de::Expected) -> Result<Self, E>;
+    /// Resolves a positional `u64` variant index, returning `None` if out of range.
+    fn from_u64(v: u64) -> Option<Self>;
 
-    /// Resolves a string variant identifier.
-    fn from_str<E: de::Error>(v: &str) -> Result<Self, E>;
+    /// Resolves a string variant identifier, returning a concrete error on mismatch.
+    fn from_str(v: &str) -> Result<Self, de::value::Error>;
 }
 
 /// Wrapper implementing [`Deserialize`] for any [`ExtField`] via a shared
@@ -362,7 +507,7 @@ impl<F: ExtField> Visitor<'_> for ExtFieldVisitor<F> {
     where
         E: de::Error,
     {
-        F::from_u64(v, &self)
+        F::from_u64(v).ok_or_else(|| de::Error::invalid_value(Unexpected::Unsigned(v), &self))
     }
 
     #[inline]
@@ -370,7 +515,7 @@ impl<F: ExtField> Visitor<'_> for ExtFieldVisitor<F> {
     where
         E: de::Error,
     {
-        F::from_str(v)
+        F::from_str(v).map_err(de::Error::custom)
     }
 
     #[inline]
@@ -380,7 +525,7 @@ impl<F: ExtField> Visitor<'_> for ExtFieldVisitor<F> {
     {
         core::str::from_utf8(v).map_or_else(
             |_| Err(de::Error::invalid_value(Unexpected::Bytes(v), &self)),
-            F::from_str,
+            |s| F::from_str(s).map_err(de::Error::custom),
         )
     }
 }

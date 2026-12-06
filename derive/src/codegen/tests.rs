@@ -40,7 +40,7 @@ fn test_generate_backwards_compat_streaming_match_arms_no_helpers() {
     // Uses streaming Visitor + generalized visit_internal_map
     assert!(rendered.contains("__deserializer . deserialize_any (__visitor)"));
     assert!(rendered.contains(
-        "visit_internal_map :: < :: backwards_compat :: __private :: IntTagMode , Self , __A > (__map , \"version\" ,)"
+        "visit_internal_map :: < :: backwards_compat :: __private :: IntTagMode , Self , __A > (self , __map , \"version\" ,)"
     ));
     assert!(!rendered.contains("RemainingMapDeserializer :: new (__map)"));
 
@@ -242,7 +242,7 @@ fn test_generate_backwards_compat_adjacent_tagging() {
         rendered.contains("__deserializer . deserialize_struct (\"\" , & [\"type\" , \"data\"] , __visitor)")
     );
     assert!(rendered.contains(
-        "visit_adjacent_map :: < :: backwards_compat :: __private :: IntTagMode , Self , __A > (__map , \"type\" , \"data\" ,)"
+        "visit_adjacent_map :: < :: backwards_compat :: __private :: IntTagMode , Self , __A > (self , __map , \"type\" , \"data\" ,)"
     ));
     assert!(rendered.contains("seek_adjacent_content (__map , \"data\") ?"));
     assert!(rendered.contains(":: serde :: de :: MapAccess :: next_value :: < ModelV1 > (__map) ?"));
@@ -327,7 +327,7 @@ fn test_generate_backwards_compat_gated_untagged_explicit_type() {
     assert!(rendered.contains("# [cfg (not (test))] const ACCEPTS_UNTAGGED : bool = false ;"));
     // Single cfg-gated untagged arm uses ContentRefDeserializer (never moves __content)
     assert!(rendered.contains(
-        "ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (& __content)"
+        "ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError , > :: new (& __content)"
     ));
 
     syn::parse2::<syn::File>(generated).unwrap();
@@ -359,7 +359,7 @@ fn test_generate_backwards_compat_gated_untagged_self_with_shadow() {
     let rendered = generated.to_string();
 
     assert!(rendered.contains(
-        "< TargetModelWire as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (& __content))"
+        "< TargetModelWire as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError , > :: new (& __content) ,)"
     ));
     assert!(
         rendered
@@ -600,7 +600,7 @@ fn test_migration_helpers_tail_share_and_skip_unused_base_body() {
 
 #[test]
 fn test_generate_backwards_compat_multiple_untagged_entries() {
-    // Mixed gated + unconditional -> first uses ContentRefDeserializer, last uses owned ContentDeserializer
+    // Mixed gated + unconditional -> all multi-untagged arms uniformly use ContentRefDeserializer
     let mixed_input = parse_test_input(quote! {
         versions = [
             #[cfg(test)]
@@ -613,10 +613,10 @@ fn test_generate_backwards_compat_multiple_untagged_entries() {
     let mixed_rendered = mixed_gen.to_string();
     assert!(!mixed_rendered.contains("__UntaggedHelper"));
     assert!(mixed_rendered.contains(
-        "# [cfg (test)] if let :: core :: result :: Result :: Ok (__val) = < LegacyA as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (& __content))"
+        "# [cfg (test)] if let :: core :: result :: Result :: Ok (__val) = < LegacyA as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError , > :: new (& __content) ,)"
     ));
     assert!(mixed_rendered.contains(
-        "if let :: core :: result :: Result :: Ok (__val) = < LegacyB as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (__content))"
+        "if let :: core :: result :: Result :: Ok (__val) = < LegacyB as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError , > :: new (& __content) ,)"
     ));
     assert!(mixed_rendered.contains("const ACCEPTS_UNTAGGED : bool = true ;"));
     syn::parse2::<syn::File>(mixed_gen).unwrap();
@@ -640,7 +640,7 @@ fn test_generate_backwards_compat_multiple_untagged_entries() {
         "# [cfg (not (any (feature = \"a\" , feature = \"b\")))] impl < '__de > :: serde :: Deserialize < '__de > for TargetModel"
     ));
     assert!(gated_rendered.contains(
-        "# [cfg (feature = \"b\")] if let :: core :: result :: Result :: Ok (__val) = < LegacyB as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError > :: new (& __content))"
+        "# [cfg (feature = \"b\")] if let :: core :: result :: Result :: Ok (__val) = < LegacyB as :: serde :: Deserialize < '__de >> :: deserialize (:: backwards_compat :: __private :: ContentRefDeserializer :: < :: backwards_compat :: __private :: ContentError , > :: new (& __content) ,)"
     ));
     syn::parse2::<syn::File>(gated_gen).unwrap();
 }
@@ -789,7 +789,7 @@ fn test_generate_backwards_compat_tagging_consts_and_version_matching() {
         "const TAGGING : :: backwards_compat :: Tagging = :: backwards_compat :: Tagging :: Internal { tag : \"v\" , } ;"
     ));
     assert!(int_str.contains(
-        "visit_internal_map :: < :: backwards_compat :: __private :: IntTagMode , Self , __A > (__map , \"v\" ,)"
+        "visit_internal_map :: < :: backwards_compat :: __private :: IntTagMode , Self , __A > (self , __map , \"v\" ,)"
     ));
     assert!(int_str.contains("match __tag { 2u64 =>"));
 
@@ -805,7 +805,7 @@ fn test_generate_backwards_compat_tagging_consts_and_version_matching() {
         "const TAGGING : :: backwards_compat :: Tagging = :: backwards_compat :: Tagging :: Adjacent { tag : \"ver\" , content : \"payload\" , } ;"
     ));
     assert!(str_str.contains(
-        "visit_adjacent_map :: < :: backwards_compat :: __private :: StrTagMode , Self , __A > (__map , \"ver\" , \"payload\" ,)"
+        "visit_adjacent_map :: < :: backwards_compat :: __private :: StrTagMode , Self , __A > (self , __map , \"ver\" , \"payload\" ,)"
     ));
     assert!(
         str_str.contains(
@@ -1386,23 +1386,24 @@ fn test_merged_tagged_arms_internal_int_and_str() {
     assert!(int_mig_str.contains("1u64 | 10u64 | 20u64 =>"));
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (__tag)")
+            .matches("* __slot = :: core :: option :: Option :: Some (__tag) ;")
             .count(),
         1
     );
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (2u64)")
+            .matches("* __slot = :: core :: option :: Option :: Some (2u64) ;")
             .count(),
         1
     );
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (3u64)")
+            .matches("* __slot = :: core :: option :: Option :: Some (3u64) ;")
             .count(),
         1
     );
-    assert_eq!(int_mig_str.matches("match __tag").count(), 1);
+    // 1 in dispatch_tagged + 1 in validate_tag
+    assert_eq!(int_mig_str.matches("match __tag").count(), 2);
     syn::parse2::<syn::File>(generate_for_test(&int_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 
     // Str mode: pipe-combined + identical separate non-adjacent row
@@ -1442,24 +1443,24 @@ fn test_merged_tagged_arms_internal_int_and_str() {
     ));
     assert_eq!(
         str_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (__source_version)")
+            .matches("* __slot = :: core :: option :: Option :: Some (__source_version) ;")
             .count(),
         1
     );
     assert_eq!(
         str_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (\"v2\")")
+            .matches("* __slot = :: core :: option :: Option :: Some (\"v2\") ;")
             .count(),
         1
     );
     assert_eq!(
         str_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (\"v3\")")
+            .matches("* __slot = :: core :: option :: Option :: Some (\"v3\") ;")
             .count(),
         1
     );
-    // 1 outer match __tag + 1 inner match __tag for the merged arm; single-tag arms have no inner match
-    assert_eq!(str_mig_str.matches("match __tag").count(), 2);
+    // 1 in dispatch_tagged + 1 in validate_tag + 1 inner match __tag for the merged arm; single-tag arms have no inner match
+    assert_eq!(str_mig_str.matches("match __tag").count(), 3);
     syn::parse2::<syn::File>(generate_for_test(&str_input, SelfWireMode::Disallowed, None).unwrap()).unwrap();
 }
 
@@ -1508,19 +1509,19 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     assert_eq!(int_mig_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (__tag)")
+            .matches("* __slot = :: core :: option :: Option :: Some (__tag) ;")
             .count(),
         3
     );
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (2u64)")
+            .matches("* __slot = :: core :: option :: Option :: Some (2u64) ;")
             .count(),
         3
     );
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (3u64)")
+            .matches("* __slot = :: core :: option :: Option :: Some (3u64) ;")
             .count(),
         3
     );
@@ -1570,13 +1571,13 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     );
     assert_eq!(
         str_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (\"v2\")")
+            .matches("* __slot = :: core :: option :: Option :: Some (\"v2\") ;")
             .count(),
         3
     );
     assert_eq!(
         str_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (\"v3\")")
+            .matches("* __slot = :: core :: option :: Option :: Some (\"v3\") ;")
             .count(),
         3
     );
@@ -1614,7 +1615,7 @@ fn test_merged_tagged_arms_external_int_and_str() {
     assert!(int_plain_str.contains("const __BC_EXT_DE_IDX_3 : u64 = __BC_EXT_DE_N_3 ;"));
     assert!(
         int_plain_str
-            .contains("__BC_EXT_DE_IDX_2 => :: core :: result :: Result :: Ok (__BcExtField :: __Arm_3)")
+            .contains("__BC_EXT_DE_IDX_2 => :: core :: option :: Option :: Some (__BcExtField :: __Arm_3)")
     );
     assert!(int_plain_str.contains("\"10\" => :: core :: result :: Result :: Ok (__BcExtField :: __Arm_1)"));
     // Merged visit_enum arm in declaration order of first appearance
@@ -1643,19 +1644,19 @@ fn test_merged_tagged_arms_external_int_and_str() {
     ));
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (__source_version)")
+            .matches("* __slot = :: core :: option :: Option :: Some (__source_version) ;")
             .count(),
         1
     );
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (2u64)")
+            .matches("* __slot = :: core :: option :: Option :: Some (2u64) ;")
             .count(),
         1
     );
     assert_eq!(
         int_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (3u64)")
+            .matches("* __slot = :: core :: option :: Option :: Some (3u64) ;")
             .count(),
         1
     );
@@ -1686,13 +1687,13 @@ fn test_merged_tagged_arms_external_int_and_str() {
     ));
     assert_eq!(
         str_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (\"v2\")")
+            .matches("* __slot = :: core :: option :: Option :: Some (\"v2\") ;")
             .count(),
         1
     );
     assert_eq!(
         str_mig_str
-            .matches("source_version : :: core :: option :: Option :: Some (\"v3\")")
+            .matches("* __slot = :: core :: option :: Option :: Some (\"v3\") ;")
             .count(),
         1
     );
@@ -1939,7 +1940,7 @@ fn test_codegen_reverse_dag_ordering_and_cold_outlining() {
         .find("3u64 =>")
         .expect("3u64 arm in dispatch_tagged");
     let p_cold = dispatch_slice
-        .find("Self :: __bc_de_cold")
+        .find("self . __bc_de_cold")
         .expect("single cold fallback in dispatch_tagged");
     assert!(
         p4 < p3 && p3 < p_cold,
@@ -2036,7 +2037,7 @@ fn test_codegen_cold_on_current_marks_serialize_cold() {
         .find("1u64 =>")
         .expect("1u64 arm in dispatch_tagged");
     let p_cold = dispatch_slice
-        .find("Self :: __bc_de_cold")
+        .find("self . __bc_de_cold")
         .expect("__bc_de_cold fallback in dispatch_tagged");
     assert!(p1 < p_cold, "warm v1 should precede cold fallback");
     let cold_de_start = rendered
@@ -2075,7 +2076,7 @@ fn test_codegen_hot_overrides_container_cold() {
     let p3 = dispatch_slice.find("3u64 =>").expect("3u64 arm");
     let p2 = dispatch_slice.find("2u64 =>").expect("2u64 arm");
     let p_cold = dispatch_slice
-        .find("Self :: __bc_de_cold")
+        .find("self . __bc_de_cold")
         .expect("__bc_de_cold fallback");
     assert!(
         p4 < p3 && p3 < p2 && p2 < p_cold,

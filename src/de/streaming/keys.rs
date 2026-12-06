@@ -1,5 +1,4 @@
-use super::cautious_size_hint;
-use crate::de::content::Content;
+use crate::de::content::{Content, collect_map_content, collect_seq_content};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -174,6 +173,7 @@ impl<'de> Visitor<'de> for InternalKeyVisitor<'_, 'de> {
         Ok(InternalKeyResult::Other(Content::None))
     }
 
+    #[cold]
     fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
@@ -185,6 +185,7 @@ impl<'de> Visitor<'de> for InternalKeyVisitor<'_, 'de> {
         Ok(InternalKeyResult::Other(Content::Unit))
     }
 
+    #[cold]
     fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
@@ -193,53 +194,40 @@ impl<'de> Visitor<'de> for InternalKeyVisitor<'_, 'de> {
             .map(|v| InternalKeyResult::Other(Content::Newtype(Box::new(v))))
     }
 
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    #[cold]
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
     where
         A: SeqAccess<'de>,
     {
-        let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
-        while let Some(elem) = seq.next_element()? {
-            vec.push(elem);
-        }
-        Ok(InternalKeyResult::Other(Content::Seq(vec.into_boxed_slice())))
+        collect_seq_content(seq).map(InternalKeyResult::Other)
     }
 
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    #[cold]
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,
     {
-        let mut vec = Vec::with_capacity(cautious_size_hint::<(Content<'de>, Content<'de>)>(
-            map.size_hint(),
-        ));
-        while let Some(kv) = map.next_entry()? {
-            vec.push(kv);
-        }
-        Ok(InternalKeyResult::Other(Content::Map(vec.into_boxed_slice())))
+        collect_map_content(map).map(InternalKeyResult::Other)
     }
 }
 
 /// `DeserializeSeed` for adjacently-tagged maps that matches the tag and content
 /// field names without heap allocation.
 ///
-/// When `capture_other` is `false`, unrecognized keys are discarded with zero
-/// allocation (draining nested containers via [`IgnoredAny`]). When `true`,
-/// unrecognized keys are captured into [`Content`] so an untagged (`_`) fallback
-/// can replay them.
+/// When `CAPTURE_OTHER` is `false`, unrecognized keys are discarded with zero
+/// allocation (draining nested containers via [`IgnoredAny`]), allowing dead-code
+/// elimination of all [`Content`] buffering paths. When `true`, unrecognized keys
+/// are captured into [`Content`] so an untagged (`_`) fallback can replay them.
 #[derive(Debug, Clone, Copy)]
-pub struct AdjacentKey<'k> {
+pub struct AdjacentKey<'k, const CAPTURE_OTHER: bool> {
     pub tag: &'k str,
     pub content: &'k str,
-    pub capture_other: bool,
 }
 
-impl<'k> AdjacentKey<'k> {
+impl<'k, const CAPTURE_OTHER: bool> AdjacentKey<'k, CAPTURE_OTHER> {
     #[must_use]
-    pub const fn new(tag: &'k str, content: &'k str, capture_other: bool) -> Self {
-        Self {
-            tag,
-            content,
-            capture_other,
-        }
+    pub const fn new(tag: &'k str, content: &'k str) -> Self {
+        Self { tag, content }
     }
 }
 
@@ -250,36 +238,34 @@ pub enum AdjacentKeyResult<'de> {
     Tag,
     /// The key matched the content field name.
     Content,
-    /// The key matched neither field and `capture_other` was `true`.
+    /// The key matched neither field and `CAPTURE_OTHER` was `true`.
     Other(Content<'de>),
-    /// The key matched neither field and `capture_other` was `false`.
+    /// The key matched neither field and `CAPTURE_OTHER` was `false`.
     Ignored,
 }
 
-impl<'de> DeserializeSeed<'de> for AdjacentKey<'_> {
+impl<'de, const CAPTURE_OTHER: bool> DeserializeSeed<'de> for AdjacentKey<'_, CAPTURE_OTHER> {
     type Value = AdjacentKeyResult<'de>;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
     {
-        deserializer.deserialize_any(AdjacentKeyVisitor {
+        deserializer.deserialize_any(AdjacentKeyVisitor::<CAPTURE_OTHER> {
             tag: self.tag,
             content: self.content,
-            capture_other: self.capture_other,
             _marker: PhantomData,
         })
     }
 }
 
-struct AdjacentKeyVisitor<'k, 'de> {
+struct AdjacentKeyVisitor<'k, 'de, const CAPTURE_OTHER: bool> {
     tag: &'k str,
     content: &'k str,
-    capture_other: bool,
     _marker: PhantomData<Content<'de>>,
 }
 
-impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
+impl<'de, const CAPTURE_OTHER: bool> Visitor<'de> for AdjacentKeyVisitor<'_, 'de, CAPTURE_OTHER> {
     type Value = AdjacentKeyResult<'de>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -287,7 +273,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::Bool(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -295,7 +281,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_i8<E>(self, v: i8) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::I8(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -303,7 +289,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_i16<E>(self, v: i16) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::I16(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -311,7 +297,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::I32(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -319,7 +305,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::I64(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -327,7 +313,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_i128<E>(self, v: i128) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::I128(Box::new(v)))
         } else {
             AdjacentKeyResult::Ignored
@@ -335,7 +321,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::U8(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -343,7 +329,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::U16(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -351,7 +337,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::U32(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -359,7 +345,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::U64(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -367,7 +353,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::U128(Box::new(v)))
         } else {
             AdjacentKeyResult::Ignored
@@ -375,7 +361,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::F32(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -383,7 +369,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::F64(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -391,7 +377,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_char<E>(self, v: char) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::Char(v))
         } else {
             AdjacentKeyResult::Ignored
@@ -407,7 +393,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
             Ok(AdjacentKeyResult::Tag)
         } else if v == self.content {
             Ok(AdjacentKeyResult::Content)
-        } else if self.capture_other {
+        } else if CAPTURE_OTHER {
             Ok(AdjacentKeyResult::Other(Content::String(Box::from(v))))
         } else {
             Ok(AdjacentKeyResult::Ignored)
@@ -420,7 +406,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
             Ok(AdjacentKeyResult::Tag)
         } else if v == self.content {
             Ok(AdjacentKeyResult::Content)
-        } else if self.capture_other {
+        } else if CAPTURE_OTHER {
             Ok(AdjacentKeyResult::Other(Content::Str(v)))
         } else {
             Ok(AdjacentKeyResult::Ignored)
@@ -433,7 +419,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
             Ok(AdjacentKeyResult::Tag)
         } else if v == self.content {
             Ok(AdjacentKeyResult::Content)
-        } else if self.capture_other {
+        } else if CAPTURE_OTHER {
             Ok(AdjacentKeyResult::Other(Content::String(v.into_boxed_str())))
         } else {
             Ok(AdjacentKeyResult::Ignored)
@@ -448,7 +434,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
             Ok(AdjacentKeyResult::Tag)
         } else if v == self.content.as_bytes() {
             Ok(AdjacentKeyResult::Content)
-        } else if self.capture_other {
+        } else if CAPTURE_OTHER {
             Ok(AdjacentKeyResult::Other(Content::ByteBuf(Box::from(v))))
         } else {
             Ok(AdjacentKeyResult::Ignored)
@@ -460,7 +446,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
             Ok(AdjacentKeyResult::Tag)
         } else if v == self.content.as_bytes() {
             Ok(AdjacentKeyResult::Content)
-        } else if self.capture_other {
+        } else if CAPTURE_OTHER {
             Ok(AdjacentKeyResult::Other(Content::Bytes(v)))
         } else {
             Ok(AdjacentKeyResult::Ignored)
@@ -472,7 +458,7 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
             Ok(AdjacentKeyResult::Tag)
         } else if v.as_slice() == self.content.as_bytes() {
             Ok(AdjacentKeyResult::Content)
-        } else if self.capture_other {
+        } else if CAPTURE_OTHER {
             Ok(AdjacentKeyResult::Other(Content::ByteBuf(v.into_boxed_slice())))
         } else {
             Ok(AdjacentKeyResult::Ignored)
@@ -480,18 +466,19 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::None)
         } else {
             AdjacentKeyResult::Ignored
         })
     }
 
+    #[cold]
     fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
     {
-        if self.capture_other {
+        if CAPTURE_OTHER {
             Deserialize::deserialize(deserializer)
                 .map(|v| AdjacentKeyResult::Other(Content::Some(Box::new(v))))
         } else {
@@ -501,18 +488,19 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
     }
 
     fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(if self.capture_other {
+        Ok(if CAPTURE_OTHER {
             AdjacentKeyResult::Other(Content::Unit)
         } else {
             AdjacentKeyResult::Ignored
         })
     }
 
+    #[cold]
     fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
     {
-        if self.capture_other {
+        if CAPTURE_OTHER {
             Deserialize::deserialize(deserializer)
                 .map(|v| AdjacentKeyResult::Other(Content::Newtype(Box::new(v))))
         } else {
@@ -521,45 +509,38 @@ impl<'de> Visitor<'de> for AdjacentKeyVisitor<'_, 'de> {
         }
     }
 
+    #[cold]
     fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
     where
         A: SeqAccess<'de>,
     {
-        if self.capture_other {
-            let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
-            while let Some(elem) = seq.next_element()? {
-                vec.push(elem);
-            }
-            Ok(AdjacentKeyResult::Other(Content::Seq(vec.into_boxed_slice())))
+        if CAPTURE_OTHER {
+            collect_seq_content(seq).map(AdjacentKeyResult::Other)
         } else {
             while seq.next_element::<IgnoredAny>()?.is_some() {}
             Ok(AdjacentKeyResult::Ignored)
         }
     }
 
+    #[cold]
     fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,
     {
-        if self.capture_other {
-            let mut vec = Vec::with_capacity(cautious_size_hint::<(Content<'de>, Content<'de>)>(
-                map.size_hint(),
-            ));
-            while let Some(kv) = map.next_entry()? {
-                vec.push(kv);
-            }
-            Ok(AdjacentKeyResult::Other(Content::Map(vec.into_boxed_slice())))
+        if CAPTURE_OTHER {
+            collect_map_content(map).map(AdjacentKeyResult::Other)
         } else {
             while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
             Ok(AdjacentKeyResult::Ignored)
         }
     }
 
+    #[cold]
     fn visit_enum<A>(self, data: A) -> Result<Self::Value, A::Error>
     where
         A: EnumAccess<'de>,
     {
-        if self.capture_other {
+        if CAPTURE_OTHER {
             Err(de::Error::invalid_type(Unexpected::Enum, &self))
         } else {
             let _ = Visitor::visit_enum(IgnoredAny, data)?;

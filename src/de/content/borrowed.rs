@@ -550,10 +550,24 @@ where
     visitor.visit_seq(seq_visitor)
 }
 
-struct MapRefDeserializer<'a, 'de, E> {
+/// Borrowed [`MapAccess`] over a buffered slice of `(Content, Content)` pairs.
+pub struct MapRefDeserializer<'a, 'de, E> {
     iter: slice::Iter<'a, (Content<'de>, Content<'de>)>,
     value: Option<&'a Content<'de>>,
     err: PhantomData<E>,
+}
+
+impl<'a, 'de, E> MapRefDeserializer<'a, 'de, E> {
+    /// Creates a new borrowed map access over `entries`.
+    #[inline]
+    #[must_use]
+    pub fn new(entries: &'a [(Content<'de>, Content<'de>)]) -> Self {
+        Self {
+            iter: entries.iter(),
+            value: None,
+            err: PhantomData,
+        }
+    }
 }
 
 impl<'de, E> MapAccess<'de> for MapRefDeserializer<'_, 'de, E>

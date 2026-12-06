@@ -240,7 +240,7 @@ pub fn unknown_str_version_error_joined<E: de::Error>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::de::content::{Content, ContentDeserializer};
+    use crate::de::content::{Content, ContentRefDeserializer};
     use alloc::boxed::Box;
     use alloc::string::ToString as _;
     use serde::de::value::Error as ValueError;
@@ -248,11 +248,11 @@ mod tests {
     #[test]
     fn test_str_tag_borrowed_owned_and_as_str() {
         let borrowed =
-            StrTag::deserialize(ContentDeserializer::<ValueError>::new(Content::Str("v1"))).unwrap();
+            StrTag::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Str("v1"))).unwrap();
         assert_eq!(borrowed, StrTag::Borrowed("v1"));
         assert_eq!(borrowed.as_str(), "v1");
 
-        let owned = StrTag::deserialize(ContentDeserializer::<ValueError>::new(Content::String(
+        let owned = StrTag::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::String(
             Box::from("v2"),
         )))
         .unwrap();
@@ -328,7 +328,7 @@ mod tests {
             (Content::I128(Box::new(10)), 10_u64),
         ] {
             let parsed =
-                IntTagOrContent::deserialize(ContentDeserializer::<ValueError>::new(content)).unwrap();
+                IntTagOrContent::deserialize(ContentRefDeserializer::<ValueError>::new(&content)).unwrap();
             assert!(matches!(parsed, IntTagOrContent::Tag(v) if v == expected));
         }
 
@@ -343,7 +343,7 @@ mod tests {
             Content::None,
         ] {
             let parsed =
-                IntTagOrContent::deserialize(ContentDeserializer::<ValueError>::new(mismatched)).unwrap();
+                IntTagOrContent::deserialize(ContentRefDeserializer::<ValueError>::new(&mismatched)).unwrap();
             assert!(matches!(parsed, IntTagOrContent::Other(_)));
         }
 
@@ -354,12 +354,13 @@ mod tests {
     #[test]
     fn test_str_tag_or_content_variants() {
         let borrowed =
-            StrTagOrContent::deserialize(ContentDeserializer::<ValueError>::new(Content::Str("v1"))).unwrap();
+            StrTagOrContent::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Str("v1")))
+                .unwrap();
         assert!(matches!(borrowed, StrTagOrContent::Tag(StrTag::Borrowed("v1"))));
 
-        let owned = StrTagOrContent::deserialize(ContentDeserializer::<ValueError>::new(Content::String(
-            Box::from("v2"),
-        )))
+        let owned = StrTagOrContent::deserialize(ContentRefDeserializer::<ValueError>::new(
+            &Content::String(Box::from("v2")),
+        ))
         .unwrap();
         assert!(matches!(owned, StrTagOrContent::Tag(StrTag::Owned(ref s)) if s.as_ref() == "v2"));
 
@@ -372,7 +373,7 @@ mod tests {
 
         for mismatched in [Content::U64(1), Content::I64(-1), Content::Bool(false)] {
             let parsed =
-                StrTagOrContent::deserialize(ContentDeserializer::<ValueError>::new(mismatched)).unwrap();
+                StrTagOrContent::deserialize(ContentRefDeserializer::<ValueError>::new(&mismatched)).unwrap();
             assert!(matches!(parsed, StrTagOrContent::Other(_)));
         }
     }

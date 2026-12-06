@@ -395,6 +395,7 @@ pub fn generate_backwards_compat(
         supported_version_items.push(quote!(#version_expr));
     }
 
+    let version_ty = version_mode.version_ty();
     let (de_helper_defs, deserialize_impls, accepts_untagged_const) = if input.deserialize {
         let de_generics = build_de_generics(&input.generics);
         let (de_impl_generics, _, _) = de_generics.split_for_impl();
@@ -405,6 +406,31 @@ pub fn generate_backwards_compat(
                             body: &TokenStream| {
             quote! {
                 #cfg_prefix
+                #[doc(hidden)]
+                #[allow(non_camel_case_types, dead_code, reason = "shared internal deserialize dispatcher")]
+                trait __BcDeserializeInner<'__de>: Sized {
+                    fn __bc_deserialize_inner<__D>(
+                        __deserializer: __D,
+                        __out_ver: ::core::option::Option<&mut ::core::option::Option<#version_ty>>,
+                    ) -> ::core::result::Result<Self, __D::Error>
+                    where
+                        __D: ::serde::Deserializer<'__de>;
+                }
+
+                #cfg_prefix
+                impl #de_impl_generics __BcDeserializeInner<'__de> for #target_ty #where_cl {
+                    fn __bc_deserialize_inner<__D>(
+                        __deserializer: __D,
+                        __out_ver: ::core::option::Option<&mut ::core::option::Option<#version_ty>>,
+                    ) -> ::core::result::Result<Self, __D::Error>
+                    where
+                        __D: ::serde::Deserializer<'__de>,
+                    {
+                        #body
+                    }
+                }
+
+                #cfg_prefix
                 impl #de_impl_generics ::backwards_compat::BackwardsCompatDeserialize<'__de> for #target_ty #where_cl {
                     fn deserialize_migrated<__D>(
                         __deserializer: __D,
@@ -412,7 +438,15 @@ pub fn generate_backwards_compat(
                     where
                         __D: ::serde::Deserializer<'__de>,
                     {
-                        #body
+                        let mut __source_version = ::core::option::Option::None;
+                        let __value = <Self as __BcDeserializeInner<'__de>>::__bc_deserialize_inner(
+                            __deserializer,
+                            ::core::option::Option::Some(&mut __source_version),
+                        )?;
+                        ::core::result::Result::Ok(::backwards_compat::Migrated {
+                            value: __value,
+                            source_version: __source_version,
+                        })
                     }
                 }
 
@@ -422,8 +456,10 @@ pub fn generate_backwards_compat(
                     where
                         __D: ::serde::Deserializer<'__de>,
                     {
-                        <Self as ::backwards_compat::BackwardsCompatDeserialize<'__de>>::deserialize_migrated(__deserializer)
-                            .map(|__m| __m.value)
+                        <Self as __BcDeserializeInner<'__de>>::__bc_deserialize_inner(
+                            __deserializer,
+                            ::core::option::Option::None,
+                        )
                     }
                 }
             }
@@ -494,7 +530,6 @@ pub fn generate_backwards_compat(
         &input.allow_attrs,
     );
 
-    let version_ty = version_mode.version_ty();
     let current_version_expr = version_mode.tag_expr(&input.current_version);
     let serialize_version_expr = version_mode.tag_expr(&input.serialize_version);
 

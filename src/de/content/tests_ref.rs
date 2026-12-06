@@ -206,9 +206,10 @@ fn test_content_ref_deserializer_primitives_and_containers() {
         vec![3, 4]
     );
     assert_eq!(
-        ContentRefDeserializer::<ValueError>::new(&Content::Seq(
-            vec![Content::U8(5), Content::U8(6)].into_boxed_slice()
-        ))
+        ContentRefDeserializer::<ValueError>::new(&Content::Seq(Box::new(vec![
+            Content::U8(5),
+            Content::U8(6),
+        ])))
         .deserialize_byte_buf(BytesVisitor)
         .unwrap(),
         vec![5, 6]
@@ -241,21 +242,21 @@ fn test_content_ref_deserializer_primitives_and_containers() {
     // Unit & unit struct
     <()>::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Unit)).unwrap();
     <()>::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-        vec![].into_boxed_slice(),
+        Box::new(vec![]),
     )))
     .unwrap();
     let _ = <()>::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::U8(1))).unwrap_err();
 
     assert_eq!(
         UnitS::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![].into_boxed_slice()
+            Box::new(vec![])
         )))
         .unwrap(),
         UnitS
     );
     assert_eq!(
         UnitS::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Seq(
-            vec![].into_boxed_slice()
+            Box::new(vec![])
         )))
         .unwrap(),
         UnitS
@@ -282,7 +283,7 @@ fn test_content_ref_deserializer_primitives_and_containers() {
     // Seq, tuple, tuple struct, map, struct
     assert_eq!(
         Vec::<u8>::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Seq(
-            vec![Content::U8(1)].into_boxed_slice()
+            Box::new(vec![Content::U8(1)])
         )))
         .unwrap(),
         vec![1]
@@ -290,14 +291,14 @@ fn test_content_ref_deserializer_primitives_and_containers() {
     let _ = Vec::<u8>::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Unit)).unwrap_err();
     assert_eq!(
         <(u8, bool)>::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Seq(
-            vec![Content::U8(2), Content::Bool(true)].into_boxed_slice()
+            Box::new(vec![Content::U8(2), Content::Bool(true)])
         )))
         .unwrap(),
         (2, true)
     );
     assert_eq!(
         Pair::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Seq(
-            vec![Content::U8(3), Content::U8(4)].into_boxed_slice()
+            Box::new(vec![Content::U8(3), Content::U8(4)])
         )))
         .unwrap(),
         Pair(3, 4)
@@ -305,7 +306,7 @@ fn test_content_ref_deserializer_primitives_and_containers() {
 
     assert_eq!(
         BTreeMap::<String, u8>::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![(Content::Str("k"), Content::U8(5))].into_boxed_slice()
+            Box::new(vec![(Content::Str("k"), Content::U8(5))])
         )))
         .unwrap()
         .get("k"),
@@ -316,18 +317,17 @@ fn test_content_ref_deserializer_primitives_and_containers() {
 
     assert_eq!(
         Pt::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Seq(
-            vec![Content::U8(1), Content::U8(2)].into_boxed_slice()
+            Box::new(vec![Content::U8(1), Content::U8(2)])
         )))
         .unwrap(),
         Pt { x: 1, y: 2 }
     );
     assert_eq!(
         Pt::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![
+            Box::new(vec![
                 (Content::Str("x"), Content::U8(3)),
                 (Content::Str("y"), Content::U8(4)),
-            ]
-            .into_boxed_slice()
+            ])
         )))
         .unwrap(),
         Pt { x: 3, y: 4 }
@@ -380,8 +380,8 @@ fn test_content_ref_deserializer_primitives_and_containers() {
         Content::None,
         Content::Some(Box::new(Content::U8(1))),
         Content::Newtype(Box::new(Content::U8(2))),
-        Content::Seq(vec![Content::U8(3)].into_boxed_slice()),
-        Content::Map(vec![(Content::Str("k"), Content::U8(4))].into_boxed_slice()),
+        Content::Seq(Box::new(vec![Content::U8(3)])),
+        Content::Map(Box::new(vec![(Content::Str("k"), Content::U8(4))])),
     ] {
         let _ = Content::deserialize(ContentRefDeserializer::<ValueError>::new(&sample)).unwrap();
     }
@@ -420,40 +420,37 @@ fn test_content_ref_deserializer_multi_retry_and_enums() {
     );
     assert_eq!(
         Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![(Content::Str("Newtype"), Content::U8(5))].into_boxed_slice()
+            Box::new(vec![(Content::Str("Newtype"), Content::U8(5))])
         )))
         .unwrap(),
         Sample::Newtype(5)
     );
     assert_eq!(
         Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![(
+            Box::new(vec![(
                 Content::Str("Tuple"),
-                Content::Seq(vec![Content::U8(1), Content::U8(2)].into_boxed_slice()),
-            )]
-            .into_boxed_slice()
+                Content::Seq(Box::new(vec![Content::U8(1), Content::U8(2)])),
+            )])
         )))
         .unwrap(),
         Sample::Tuple(1, 2)
     );
     assert_eq!(
         Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![(
+            Box::new(vec![(
                 Content::Str("Struct"),
-                Content::Seq(vec![Content::U8(7)].into_boxed_slice()),
-            )]
-            .into_boxed_slice()
+                Content::Seq(Box::new(vec![Content::U8(7)])),
+            )])
         )))
         .unwrap(),
         Sample::Struct { a: 7 }
     );
     assert_eq!(
         Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![(
+            Box::new(vec![(
                 Content::Str("Struct"),
-                Content::Map(vec![(Content::Str("a"), Content::U8(9))].into_boxed_slice()),
-            )]
-            .into_boxed_slice()
+                Content::Map(Box::new(vec![(Content::Str("a"), Content::U8(9))])),
+            )])
         )))
         .unwrap(),
         Sample::Struct { a: 9 }
@@ -461,20 +458,19 @@ fn test_content_ref_deserializer_multi_retry_and_enums() {
 
     // Enum errors
     let _ = Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-        vec![].into_boxed_slice(),
+        Box::new(vec![]),
     )))
     .unwrap_err();
     let _ = Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-        vec![
+        Box::new(vec![
             (Content::Str("Unit"), Content::Unit),
             (Content::Str("Newtype"), Content::U8(1)),
-        ]
-        .into_boxed_slice(),
+        ]),
     )))
     .unwrap_err();
     let _ = Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::U8(1))).unwrap_err();
     let _ = Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-        vec![(Content::Str("Unit"), Content::U8(1))].into_boxed_slice(),
+        Box::new(vec![(Content::Str("Unit"), Content::U8(1))]),
     )))
     .unwrap_err();
     let _ = Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Str(
@@ -484,13 +480,13 @@ fn test_content_ref_deserializer_multi_retry_and_enums() {
     let _ =
         Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Str("Tuple"))).unwrap_err();
     let _ = Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-        vec![(Content::Str("Tuple"), Content::U8(1))].into_boxed_slice(),
+        Box::new(vec![(Content::Str("Tuple"), Content::U8(1))]),
     )))
     .unwrap_err();
     let _ =
         Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Str("Struct"))).unwrap_err();
     let _ = Sample::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-        vec![(Content::Str("Struct"), Content::U8(1))].into_boxed_slice(),
+        Box::new(vec![(Content::Str("Struct"), Content::U8(1))]),
     )))
     .unwrap_err();
 }
@@ -580,15 +576,15 @@ fn test_content_ref_deserializer_edge_cases() {
     .unwrap_err();
 
     let _ = <()>::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-        vec![(Content::Str("k"), Content::U8(1))].into_boxed_slice(),
+        Box::new(vec![(Content::Str("k"), Content::U8(1))]),
     )))
     .unwrap_err();
     let _ = UnitS::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-        vec![(Content::Str("k"), Content::U8(1))].into_boxed_slice(),
+        Box::new(vec![(Content::Str("k"), Content::U8(1))]),
     )))
     .unwrap_err();
     let _ = UnitS::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Seq(
-        vec![Content::U8(1)].into_boxed_slice(),
+        Box::new(vec![Content::U8(1)]),
     )))
     .unwrap_err();
 
@@ -601,44 +597,40 @@ fn test_content_ref_deserializer_edge_cases() {
     );
     assert_eq!(
         E::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![(Content::Str("Unit"), Content::Unit)].into_boxed_slice()
+            Box::new(vec![(Content::Str("Unit"), Content::Unit)])
         )))
         .unwrap(),
         E::Unit
     );
     assert_eq!(
         E::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![(Content::Str("Unit"), Content::Map(vec![].into_boxed_slice()))].into_boxed_slice()
+            Box::new(vec![(Content::Str("Unit"), Content::Map(Box::new(vec![])))])
         )))
         .unwrap(),
         E::Unit
     );
     assert_eq!(
         E::deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Map(
-            vec![(
+            Box::new(vec![(
                 Content::String("Newtype".to_owned().into_boxed_str()),
                 Content::U8(7),
-            )]
-            .into_boxed_slice()
+            )])
         )))
         .unwrap(),
         E::Newtype(7)
     );
 
-    let seq_content = Content::Seq(vec![Content::U8(1), Content::U8(2), Content::U8(3)].into_boxed_slice());
+    let seq_content = Content::Seq(Box::new(vec![Content::U8(1), Content::U8(2), Content::U8(3)]));
     let (seq_hint, seq_count) = ContentRefDeserializer::<ValueError>::new(&seq_content)
         .deserialize_seq(SizeHintSeqVisitor)
         .unwrap();
     assert_eq!(seq_hint, Some(3));
     assert_eq!(seq_count, 3);
 
-    let map_content = Content::Map(
-        vec![
-            (Content::Str("a"), Content::U8(1)),
-            (Content::Str("b"), Content::U8(2)),
-        ]
-        .into_boxed_slice(),
-    );
+    let map_content = Content::Map(Box::new(vec![
+        (Content::Str("a"), Content::U8(1)),
+        (Content::Str("b"), Content::U8(2)),
+    ]));
     let (map_hint, map_count) = ContentRefDeserializer::<ValueError>::new(&map_content)
         .deserialize_map(SizeHintMapVisitor)
         .unwrap();
