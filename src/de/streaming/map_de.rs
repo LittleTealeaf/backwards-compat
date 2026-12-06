@@ -1,6 +1,4 @@
 use super::adjacent::drain_map;
-use crate::de::content::{Content, ContentDeserializer};
-use alloc::vec::{IntoIter as VecIntoIter, Vec};
 use core::marker::PhantomData;
 use serde::de::{
     self, DeserializeSeed, Deserializer, EnumAccess, IgnoredAny, MapAccess, Unexpected, VariantAccess,
@@ -28,37 +26,10 @@ impl<M> RemainingMapDeserializer<'_, FlatMapAccess<M>> {
     }
 }
 
-impl<'de, M> RemainingMapDeserializer<'de, ChainedMapAccess<'de, FlatMapAccess<M>>> {
-    /// Creates a streaming map deserializer over a buffered `prefix` followed by `map`.
-    ///
-    /// Wrapping only the streaming tail in [`FlatMapAccess`] lets buffered prefix keys
-    /// dispatch directly through [`ContentDeserializer::deserialize_identifier`] instead
-    /// of instantiating `ContentDeserializer::deserialize_any` for every struct's `__FieldVisitor`.
-    #[inline]
-    #[must_use]
-    pub fn new_chained(prefix: Vec<(Content<'de>, Content<'de>)>, map: M) -> Self {
-        Self {
-            map: ChainedMapAccess::new(prefix, FlatMapAccess(map)),
-            _marker: PhantomData,
-        }
-    }
-}
-
 #[cold]
 #[inline(never)]
 fn unexpected_map<E: de::Error>(exp: &dyn de::Expected) -> E {
     de::Error::invalid_type(Unexpected::Map, exp)
-}
-
-#[cold]
-#[inline(never)]
-fn deserialize_buffered_content<'de, S, E>(content: Content<'de>, seed: S) -> Result<S::Value, E>
-where
-    S: DeserializeSeed<'de>,
-    E: de::Error,
-{
-    seed.deserialize(ContentDeserializer::<de::value::Error>::new(content))
-        .map_err(de::Error::custom)
 }
 
 impl<'de, M> Deserializer<'de> for RemainingMapDeserializer<'de, M>
@@ -786,82 +757,5 @@ where
             ));
         }
         Ok(val)
-    }
-}
-
-/// [`MapAccess`] that first replays buffered `(key, value)` entries from a
-/// prefix `Vec` and then streams all remaining entries directly from `rest`
-/// without further buffering.
-pub struct ChainedMapAccess<'de, M> {
-    prefix: VecIntoIter<(Content<'de>, Content<'de>)>,
-    pending_value: Option<Content<'de>>,
-    rest: M,
-}
-
-impl<'de, M> ChainedMapAccess<'de, M> {
-    #[inline]
-    #[must_use]
-    pub fn new(prefix: Vec<(Content<'de>, Content<'de>)>, rest: M) -> Self {
-        Self {
-            prefix: prefix.into_iter(),
-            pending_value: None,
-            rest,
-        }
-    }
-}
-
-impl<'de, M> MapAccess<'de> for ChainedMapAccess<'de, M>
-where
-    M: MapAccess<'de>,
-{
-    type Error = M::Error;
-
-    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
-    where
-        K: DeserializeSeed<'de>,
-    {
-        if let Some((key, value)) = self.prefix.next() {
-            self.pending_value = Some(value);
-            deserialize_buffered_content(key, seed).map(Some)
-        } else {
-            self.rest.next_key_seed(seed)
-        }
-    }
-
-    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
-    where
-        V: DeserializeSeed<'de>,
-    {
-        if let Some(value) = self.pending_value.take() {
-            deserialize_buffered_content(value, seed)
-        } else {
-            self.rest.next_value_seed(seed)
-        }
-    }
-
-    fn next_entry_seed<K, V>(
-        &mut self,
-        kseed: K,
-        vseed: V,
-    ) -> Result<Option<(K::Value, V::Value)>, Self::Error>
-    where
-        K: DeserializeSeed<'de>,
-        V: DeserializeSeed<'de>,
-    {
-        if let Some((key, value)) = self.prefix.next() {
-            let k = deserialize_buffered_content(key, kseed)?;
-            let v = deserialize_buffered_content(value, vseed)?;
-            Ok(Some((k, v)))
-        } else {
-            self.rest.next_entry_seed(kseed, vseed)
-        }
-    }
-
-    #[inline]
-    fn size_hint(&self) -> Option<usize> {
-        let prefix_len = self.prefix.len();
-        self.rest
-            .size_hint()
-            .and_then(|rest_len| prefix_len.checked_add(rest_len))
     }
 }

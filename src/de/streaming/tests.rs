@@ -90,7 +90,7 @@ fn test_internal_key_matches_bytes_and_primitives() {
 
 #[test]
 fn test_adjacent_key_without_capture() {
-    let key = AdjacentKey::new("version", "data", false);
+    let key = AdjacentKey::<false>::new("version", "data");
 
     let mut de = serde_json::Deserializer::from_str(r#""version""#);
     assert!(matches!(
@@ -128,7 +128,7 @@ fn test_adjacent_key_without_capture() {
 
 #[test]
 fn test_adjacent_key_with_capture() {
-    let key = AdjacentKey::new("version", "data", true);
+    let key = AdjacentKey::<true>::new("version", "data");
 
     let mut de = serde_json::Deserializer::from_str(r#""version""#);
     assert!(matches!(
@@ -298,94 +298,68 @@ fn test_remaining_map_deserializer_ignored_any_and_primitives() {
     assert!(err.to_string().contains("invalid type"));
 }
 
-// -- ChainedMapAccess tests ---------------------------------------------
+// -- visit_internal_map tests (tag-first streaming & out-of-order buffered) --
 
 #[test]
-fn test_chained_map_access_replays_prefix_then_streams_rest() {
-    struct OutOfOrderHelper;
+fn test_visit_internal_map_tag_first_and_out_of_order() {
+    struct SimpleDispatch;
 
-    impl<'de> Visitor<'de> for OutOfOrderHelper {
+    impl<'de> InternalMapDispatch<'de, IntTagMode> for SimpleDispatch {
+        type Value = (u64, SimpleStruct);
+
+        fn dispatch_tagged<D>(self, tag: u64, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: de::Deserializer<'de>,
+        {
+            let val = SimpleStruct::deserialize(deserializer)?;
+            Ok((tag, val))
+        }
+    }
+
+    struct MapVisitor;
+
+    impl<'de> Visitor<'de> for MapVisitor {
         type Value = (u64, SimpleStruct);
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a map containing version anywhere")
         }
 
-        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
         where
             A: MapAccess<'de>,
         {
-            let mut prefix = Vec::new();
-            while let Some(key) = map.next_key_seed(InternalKey::new("version"))? {
-                match key {
-                    InternalKeyResult::Tag => {
-                        let ver: u64 = map.next_value()?;
-                        let chained = ChainedMapAccess::new(prefix, map);
-                        let val = SimpleStruct::deserialize(RemainingMapDeserializer::new(chained))?;
-                        return Ok((ver, val));
-                    }
-                    InternalKeyResult::Other(k) => {
-                        let v: Content<'de> = map.next_value()?;
-                        prefix.push((k, v));
-                    }
-                }
-            }
-            Err(de::Error::missing_field("version"))
+            visit_internal_map::<IntTagMode, SimpleDispatch, A>(SimpleDispatch, map, "version")
         }
     }
 
-    // Tag appears in the middle: "x" is buffered in prefix, "y" streams directly from JSON.
-    let json = r#"{"x": 99, "version": 2, "y": "streamed"}"#;
-    let mut de = serde_json::Deserializer::from_str(json);
-    let (ver, val) = de.deserialize_map(OutOfOrderHelper).unwrap();
+    // Tag appears first (zero-allocation streaming fast path).
+    let json_first = r#"{"version": 1, "x": 42, "y": "fast"}"#;
+    let mut de = serde_json::Deserializer::from_str(json_first);
+    let (ver, val) = de.deserialize_map(MapVisitor).unwrap();
     de.end().unwrap();
+    assert_eq!(ver, 1);
+    assert_eq!(
+        val,
+        SimpleStruct {
+            x: 42,
+            y: "fast".to_owned(),
+        }
+    );
 
+    // Tag appears in the middle (cold buffered fallback path).
+    let json_mid = r#"{"x": 99, "version": 2, "y": "buffered"}"#;
+    let mut de = serde_json::Deserializer::from_str(json_mid);
+    let (ver, val) = de.deserialize_map(MapVisitor).unwrap();
+    de.end().unwrap();
     assert_eq!(ver, 2);
     assert_eq!(
         val,
         SimpleStruct {
             x: 99,
-            y: "streamed".to_owned(),
+            y: "buffered".to_owned(),
         }
     );
-}
-
-#[test]
-fn test_chained_map_access_size_hint() {
-    struct FixedMap(usize);
-
-    impl<'de> MapAccess<'de> for FixedMap {
-        type Error = ValueError;
-
-        fn next_key_seed<K>(&mut self, _seed: K) -> Result<Option<K::Value>, Self::Error>
-        where
-            K: DeserializeSeed<'de>,
-        {
-            Ok(None)
-        }
-
-        fn next_value_seed<V>(&mut self, _seed: V) -> Result<V::Value, Self::Error>
-        where
-            V: DeserializeSeed<'de>,
-        {
-            Err(de::Error::custom("empty"))
-        }
-
-        fn size_hint(&self) -> Option<usize> {
-            Some(self.0)
-        }
-    }
-
-    let prefix = vec![
-        (Content::Str("a"), Content::U64(1)),
-        (Content::Str("b"), Content::U64(2)),
-    ];
-    let mut chained = ChainedMapAccess::new(prefix, FixedMap(3));
-    assert_eq!(chained.size_hint(), Some(5));
-
-    let entry: Option<(String, u64)> = chained.next_entry().unwrap();
-    assert_eq!(entry, Some(("a".to_owned(), 1)));
-    assert_eq!(chained.size_hint(), Some(4));
 }
 
 // -- drain_map & read_adjacent_content tests ----------------------------
@@ -434,7 +408,7 @@ fn test_read_adjacent_content_streams_and_drains() {
         where
             A: MapAccess<'de>,
         {
-            let key = map.next_key_seed(AdjacentKey::new("version", "data", false))?;
+            let key = map.next_key_seed(AdjacentKey::<false>::new("version", "data"))?;
             assert!(matches!(key, Some(AdjacentKeyResult::Tag)));
             let ver: u64 = map.next_value()?;
             let val: SimpleStruct = read_adjacent_content(&mut map, "data")?;
@@ -528,43 +502,46 @@ fn deserialize_after_leading_tag<'de, T: Deserialize<'de>>(json: &'de str) -> Re
     Ok(val)
 }
 
-fn deserialize_with_chained_tag<'de, T: Deserialize<'de>>(
+fn deserialize_with_internal_tag<'de, T: Deserialize<'de>>(
     json: &'de str,
 ) -> Result<(u64, T), serde_json::Error> {
-    struct ChainedTagVisitor<T>(PhantomData<T>);
+    struct GenericDispatch<T>(PhantomData<T>);
 
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for ChainedTagVisitor<T> {
+    impl<'de, T: Deserialize<'de>> InternalMapDispatch<'de, IntTagMode> for GenericDispatch<T> {
+        type Value = (u64, T);
+
+        fn dispatch_tagged<D>(self, tag: u64, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: de::Deserializer<'de>,
+        {
+            let val = T::deserialize(deserializer)?;
+            Ok((tag, val))
+        }
+    }
+
+    struct TagVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for TagVisitor<T> {
         type Value = (u64, T);
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a map containing version anywhere")
         }
 
-        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
         where
             A: MapAccess<'de>,
         {
-            let mut prefix = Vec::new();
-            while let Some(key) = map.next_key_seed(InternalKey::new("version"))? {
-                match key {
-                    InternalKeyResult::Tag => {
-                        let ver: u64 = map.next_value()?;
-                        let chained = ChainedMapAccess::new(prefix, map);
-                        let val = T::deserialize(RemainingMapDeserializer::new(chained))?;
-                        return Ok((ver, val));
-                    }
-                    InternalKeyResult::Other(k) => {
-                        let v: Content<'de> = map.next_value()?;
-                        prefix.push((k, v));
-                    }
-                }
-            }
-            Err(de::Error::missing_field("version"))
+            visit_internal_map::<IntTagMode, GenericDispatch<T>, A>(
+                GenericDispatch(PhantomData),
+                map,
+                "version",
+            )
         }
     }
 
     let mut de = serde_json::Deserializer::from_str(json);
-    let val = de.deserialize_map(ChainedTagVisitor::<T>(PhantomData))?;
+    let val = de.deserialize_map(TagVisitor::<T>(PhantomData))?;
     de.end()?;
     Ok(val)
 }
@@ -585,10 +562,10 @@ fn test_zero_copy_borrowed_str_through_remaining_map_deserializer() {
 }
 
 #[test]
-fn test_zero_copy_borrowed_str_and_prefix_modes_through_chained_map_access() {
-    // Non-empty prefix + non-empty remaining stream
+fn test_zero_copy_borrowed_str_and_tag_positions_through_visit_internal_map() {
+    // Tag in the middle (buffered fallback)
     let input_mid = String::from(r#"{"first": "from_prefix", "version": 2, "second": "from_stream"}"#);
-    let (ver, pair): (u64, BorrowedPair<'_>) = deserialize_with_chained_tag(&input_mid).unwrap();
+    let (ver, pair): (u64, BorrowedPair<'_>) = deserialize_with_internal_tag(&input_mid).unwrap();
     assert_eq!(ver, 2);
     assert_eq!(
         pair,
@@ -600,9 +577,9 @@ fn test_zero_copy_borrowed_str_and_prefix_modes_through_chained_map_access() {
     assert_str_borrowed_from(pair.first, &input_mid);
     assert_str_borrowed_from(pair.second, &input_mid);
 
-    // Empty prefix + non-empty remaining stream
+    // Tag first (streaming fast path)
     let input_first = String::from(r#"{"version": 1, "first": "stream_1", "second": "stream_2"}"#);
-    let (ver, pair): (u64, BorrowedPair<'_>) = deserialize_with_chained_tag(&input_first).unwrap();
+    let (ver, pair): (u64, BorrowedPair<'_>) = deserialize_with_internal_tag(&input_first).unwrap();
     assert_eq!(ver, 1);
     assert_eq!(
         pair,
@@ -614,9 +591,9 @@ fn test_zero_copy_borrowed_str_and_prefix_modes_through_chained_map_access() {
     assert_str_borrowed_from(pair.first, &input_first);
     assert_str_borrowed_from(pair.second, &input_first);
 
-    // Non-empty prefix + empty remaining stream
+    // Tag last (buffered fallback)
     let input_last = String::from(r#"{"first": "prefix_1", "second": "prefix_2", "version": 3}"#);
-    let (ver, pair): (u64, BorrowedPair<'_>) = deserialize_with_chained_tag(&input_last).unwrap();
+    let (ver, pair): (u64, BorrowedPair<'_>) = deserialize_with_internal_tag(&input_last).unwrap();
     assert_eq!(ver, 3);
     assert_eq!(
         pair,
@@ -628,31 +605,29 @@ fn test_zero_copy_borrowed_str_and_prefix_modes_through_chained_map_access() {
     assert_str_borrowed_from(pair.first, &input_last);
     assert_str_borrowed_from(pair.second, &input_last);
 
-    // Empty prefix + empty remaining stream
+    // Empty remaining stream
     let input_empty = String::from(r#"{"version": 4}"#);
-    let (ver, unit): (u64, UnitStruct) = deserialize_with_chained_tag(&input_empty).unwrap();
+    let (ver, unit): (u64, UnitStruct) = deserialize_with_internal_tag(&input_empty).unwrap();
     assert_eq!(ver, 4);
     assert_eq!(unit, UnitStruct);
 
-    let (ver, empty_map): (u64, BTreeMap<&str, &str>) = deserialize_with_chained_tag(&input_empty).unwrap();
+    let (ver, empty_map): (u64, BTreeMap<&str, &str>) = deserialize_with_internal_tag(&input_empty).unwrap();
     assert_eq!(ver, 4);
     assert!(empty_map.is_empty());
 
-    // BTreeMap exercises `next_entry_seed` on both empty prefix and non-empty prefix
-    let (ver, map_non_empty_prefix): (u64, BTreeMap<&str, &str>) =
-        deserialize_with_chained_tag(&input_mid).unwrap();
+    // BTreeMap exercises both buffered and streaming paths
+    let (ver, map_mid): (u64, BTreeMap<&str, &str>) = deserialize_with_internal_tag(&input_mid).unwrap();
     assert_eq!(ver, 2);
-    assert_eq!(map_non_empty_prefix.len(), 2);
-    for (k, v) in &map_non_empty_prefix {
+    assert_eq!(map_mid.len(), 2);
+    for (k, v) in &map_mid {
         assert_str_borrowed_from(k, &input_mid);
         assert_str_borrowed_from(v, &input_mid);
     }
 
-    let (ver, map_empty_prefix): (u64, BTreeMap<&str, &str>) =
-        deserialize_with_chained_tag(&input_first).unwrap();
+    let (ver, map_first): (u64, BTreeMap<&str, &str>) = deserialize_with_internal_tag(&input_first).unwrap();
     assert_eq!(ver, 1);
-    assert_eq!(map_empty_prefix.len(), 2);
-    for (k, v) in &map_empty_prefix {
+    assert_eq!(map_first.len(), 2);
+    for (k, v) in &map_first {
         assert_str_borrowed_from(k, &input_first);
         assert_str_borrowed_from(v, &input_first);
     }
@@ -664,33 +639,26 @@ fn test_remaining_map_deserializer_ignored_any_drains_cleanly_in_stream() {
 
     impl<'de> Deserialize<'de> for IgnoreAfterTag {
         fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct IgnoreDispatch;
+            impl<'de> InternalMapDispatch<'de, IntTagMode> for IgnoreDispatch {
+                type Value = IgnoreAfterTag;
+                fn dispatch_tagged<D2: de::Deserializer<'de>>(
+                    self,
+                    _tag: u64,
+                    deserializer: D2,
+                ) -> Result<Self::Value, D2::Error> {
+                    let _ = IgnoredAny::deserialize(deserializer)?;
+                    Ok(IgnoreAfterTag)
+                }
+            }
             struct V;
             impl<'de> Visitor<'de> for V {
                 type Value = IgnoreAfterTag;
                 fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                     formatter.write_str("a versioned map")
                 }
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut prefix = Vec::new();
-                    while let Some(key) = map.next_key_seed(InternalKey::new("version"))? {
-                        match key {
-                            InternalKeyResult::Tag => {
-                                let _ver: u64 = map.next_value()?;
-                                if prefix.is_empty() {
-                                    let _ = IgnoredAny::deserialize(RemainingMapDeserializer::new(map))?;
-                                } else {
-                                    let chained = ChainedMapAccess::new(prefix, map);
-                                    let _ = IgnoredAny::deserialize(RemainingMapDeserializer::new(chained))?;
-                                }
-                                return Ok(IgnoreAfterTag);
-                            }
-                            InternalKeyResult::Other(k) => {
-                                let v: Content<'de> = map.next_value()?;
-                                prefix.push((k, v));
-                            }
-                        }
-                    }
-                    Err(de::Error::missing_field("version"))
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    visit_internal_map::<IntTagMode, IgnoreDispatch, A>(IgnoreDispatch, map, "version")
                 }
             }
             deserializer.deserialize_map(V)
@@ -743,7 +711,7 @@ fn test_read_adjacent_content_empty_key_trailing_keys_and_zero_copy() {
                     formatter.write_str("adjacently-tagged map")
                 }
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let first = map.next_key_seed(AdjacentKey::new("version", "content", false))?;
+                    let first = map.next_key_seed(AdjacentKey::<false>::new("version", "content"))?;
                     assert!(matches!(first, Some(AdjacentKeyResult::Tag)));
                     let version: u64 = map.next_value()?;
                     let payload: BorrowedPair<'de> = read_adjacent_content(&mut map, "content")?;
@@ -821,44 +789,6 @@ fn test_read_adjacent_content_empty_key_trailing_keys_and_zero_copy() {
 }
 
 #[test]
-fn test_chained_map_access_size_hint_none_and_overflow() {
-    struct HintMap(Option<usize>);
-
-    impl<'de> MapAccess<'de> for HintMap {
-        type Error = ValueError;
-
-        fn next_key_seed<K: de::DeserializeSeed<'de>>(
-            &mut self,
-            _seed: K,
-        ) -> Result<Option<K::Value>, Self::Error> {
-            Ok(None)
-        }
-
-        fn next_value_seed<V: de::DeserializeSeed<'de>>(
-            &mut self,
-            _seed: V,
-        ) -> Result<V::Value, Self::Error> {
-            Err(de::Error::custom("empty"))
-        }
-
-        fn size_hint(&self) -> Option<usize> {
-            self.0
-        }
-    }
-
-    let prefix = vec![(Content::Str("a"), Content::U8(1))];
-    let chained_none = ChainedMapAccess::new(prefix, HintMap(None));
-    assert_eq!(chained_none.size_hint(), None);
-
-    let prefix = vec![(Content::Str("a"), Content::U8(1))];
-    let chained_overflow = ChainedMapAccess::new(prefix, HintMap(Some(usize::MAX)));
-    assert_eq!(chained_overflow.size_hint(), None);
-
-    let chained_empty_prefix = ChainedMapAccess::new(Vec::new(), HintMap(Some(7)));
-    assert_eq!(chained_empty_prefix.size_hint(), Some(7));
-}
-
-#[test]
 fn test_adjacent_key_enum_and_wrapped_draining() {
     struct EnumOnlyDe;
 
@@ -886,13 +816,13 @@ fn test_adjacent_key_enum_and_wrapped_draining() {
         }
     }
 
-    let ignore_key = AdjacentKey::new("version", "content", false);
+    let ignore_key = AdjacentKey::<false>::new("version", "content");
     assert!(matches!(
         ignore_key.deserialize(EnumOnlyDe).unwrap(),
         AdjacentKeyResult::Ignored
     ));
 
-    let capture_key = AdjacentKey::new("version", "content", true);
+    let capture_key = AdjacentKey::<true>::new("version", "content");
     let _ = capture_key.deserialize(EnumOnlyDe).unwrap_err();
 
     let some_content = Content::Some(Box::new(Content::Seq(

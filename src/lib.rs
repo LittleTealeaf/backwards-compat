@@ -177,7 +177,7 @@ pub mod __private {
     pub use serde::de::value::Error as ContentError;
 
     pub use crate::de::{
-        AdjacentKey, AdjacentKeyResult, AdjacentMapDispatch, ChainedMapAccess, Content, ContentDeserializer,
+        AdjacentKey, AdjacentKeyResult, AdjacentMapDispatch, Content, ContentDeserializer,
         ContentRefDeserializer, ExtField, ExtFieldDeserialize, IntTagMode, IntTagOrContent, InternalKey,
         InternalKeyResult, InternalMapDispatch, OptionForwardingDeserializer, RemainingMapDeserializer,
         StrTag, StrTagMode, StrTagOrContent, TagMode, UntaggedMultiDispatch, UntaggedMultiVisitor,

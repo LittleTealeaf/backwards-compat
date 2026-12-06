@@ -651,12 +651,26 @@ pub(super) fn generate_backwards_compat_serialize(
     let ser_as_where_clause = non_empty_where_clause(ser_as_wc);
     let version_ty = version_mode.version_ty();
 
-    let (cold_ser_def, serialize_as_body) = if cold_match_arms.is_empty() {
+    let (cold_ser_def, ser_as_cold_attr, serialize_as_body) = if cold_match_arms.is_empty() {
         (
+            TokenStream::new(),
             TokenStream::new(),
             quote! {
                 match __version {
                     #(#warm_match_arms)*
+                    _ => ::core::result::Result::Err(
+                        ::backwards_compat::__private::unsupported_serialize_version_error(__version),
+                    ),
+                }
+            },
+        )
+    } else if warm_match_arms.is_empty() {
+        (
+            TokenStream::new(),
+            quote!(#[cold]),
+            quote! {
+                match __version {
+                    #(#cold_match_arms)*
                     _ => ::core::result::Result::Err(
                         ::backwards_compat::__private::unsupported_serialize_version_error(__version),
                     ),
@@ -697,21 +711,13 @@ pub(super) fn generate_backwards_compat_serialize(
                 }
             }
         };
-        let body = if warm_match_arms.is_empty() {
-            quote!(<Self as __BcSerCold>::__bc_ser_cold(
-                self,
-                __version,
-                __serializer
-            ))
-        } else {
-            quote! {
-                match __version {
-                    #(#warm_match_arms)*
-                    _ => <Self as __BcSerCold>::__bc_ser_cold(self, __version, __serializer),
-                }
+        let body = quote! {
+            match __version {
+                #(#warm_match_arms)*
+                _ => <Self as __BcSerCold>::__bc_ser_cold(self, __version, __serializer),
             }
         };
-        (cold_def, body)
+        (cold_def, TokenStream::new(), body)
     };
 
     Ok(quote! {
@@ -721,6 +727,7 @@ pub(super) fn generate_backwards_compat_serialize(
         impl #impl_generics ::backwards_compat::BackwardsCompatSerialize for #target_ty #ser_as_where_clause {
             const SERIALIZABLE_VERSIONS: &'static [Self::Version] = &[#(#serializable_version_items,)*];
 
+            #ser_as_cold_attr
             fn serialize_as_version<__S>(
                 &self,
                 __version: Self::Version,

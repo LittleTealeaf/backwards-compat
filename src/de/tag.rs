@@ -1,10 +1,12 @@
 use super::content::Content;
+use super::streaming::cautious_size_hint;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
-use serde::de::{self, Deserialize, Deserializer, Visitor};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 /// Zero-copy string version tag helper that deserializes via `deserialize_str`
 /// (avoiding `deserialize_any` and avoiding `Cow<'de, str>`'s `deserialize_string`).
@@ -75,23 +77,167 @@ impl<'de> Deserialize<'de> for IntTagOrContent<'de> {
     where
         D: Deserializer<'de>,
     {
-        match Content::deserialize(deserializer)? {
-            Content::U8(n) => Ok(Self::Tag(u64::from(n))),
-            Content::U16(n) => Ok(Self::Tag(u64::from(n))),
-            Content::U32(n) => Ok(Self::Tag(u64::from(n))),
-            Content::U64(n) => Ok(Self::Tag(n)),
-            Content::U128(n) => {
-                Ok(u64::try_from(*n).map_or_else(|_| Self::Other(Content::U128(n)), Self::Tag))
-            }
-            Content::I8(n) => Ok(u64::try_from(n).map_or(Self::Other(Content::I8(n)), Self::Tag)),
-            Content::I16(n) => Ok(u64::try_from(n).map_or(Self::Other(Content::I16(n)), Self::Tag)),
-            Content::I32(n) => Ok(u64::try_from(n).map_or(Self::Other(Content::I32(n)), Self::Tag)),
-            Content::I64(n) => Ok(u64::try_from(n).map_or(Self::Other(Content::I64(n)), Self::Tag)),
-            Content::I128(n) => {
-                Ok(u64::try_from(*n).map_or_else(|_| Self::Other(Content::I128(n)), Self::Tag))
-            }
-            other => Ok(Self::Other(other)),
+        deserializer.deserialize_any(IntTagOrContentVisitor(PhantomData))
+    }
+}
+
+struct IntTagOrContentVisitor<'de>(PhantomData<IntTagOrContent<'de>>);
+
+impl<'de> Visitor<'de> for IntTagOrContentVisitor<'de> {
+    type Value = IntTagOrContent<'de>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an integer version tag or any value")
+    }
+
+    #[inline]
+    fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Tag(u64::from(v)))
+    }
+
+    #[inline]
+    fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Tag(u64::from(v)))
+    }
+
+    #[inline]
+    fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Tag(u64::from(v)))
+    }
+
+    #[inline]
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Tag(v))
+    }
+
+    fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E> {
+        Ok(u64::try_from(v).map_or_else(
+            |_| IntTagOrContent::Other(Content::U128(Box::new(v))),
+            IntTagOrContent::Tag,
+        ))
+    }
+
+    #[inline]
+    fn visit_i8<E>(self, v: i8) -> Result<Self::Value, E> {
+        Ok(u64::try_from(v).map_or(IntTagOrContent::Other(Content::I8(v)), IntTagOrContent::Tag))
+    }
+
+    #[inline]
+    fn visit_i16<E>(self, v: i16) -> Result<Self::Value, E> {
+        Ok(u64::try_from(v).map_or(IntTagOrContent::Other(Content::I16(v)), IntTagOrContent::Tag))
+    }
+
+    #[inline]
+    fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E> {
+        Ok(u64::try_from(v).map_or(IntTagOrContent::Other(Content::I32(v)), IntTagOrContent::Tag))
+    }
+
+    #[inline]
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(u64::try_from(v).map_or(IntTagOrContent::Other(Content::I64(v)), IntTagOrContent::Tag))
+    }
+
+    fn visit_i128<E>(self, v: i128) -> Result<Self::Value, E> {
+        Ok(u64::try_from(v).map_or_else(
+            |_| IntTagOrContent::Other(Content::I128(Box::new(v))),
+            IntTagOrContent::Tag,
+        ))
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::Bool(v)))
+    }
+
+    fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::F32(v)))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::F64(v)))
+    }
+
+    fn visit_char<E>(self, v: char) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::Char(v)))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(IntTagOrContent::Other(Content::String(Box::from(v))))
+    }
+
+    fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::Str(v)))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::String(v.into_boxed_str())))
+    }
+
+    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(IntTagOrContent::Other(Content::ByteBuf(Box::from(v))))
+    }
+
+    fn visit_borrowed_bytes<E>(self, v: &'de [u8]) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::Bytes(v)))
+    }
+
+    fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::ByteBuf(v.into_boxed_slice())))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::Unit))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(IntTagOrContent::Other(Content::None))
+    }
+
+    #[cold]
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Deserialize::deserialize(deserializer).map(|v| IntTagOrContent::Other(Content::Some(Box::new(v))))
+    }
+
+    #[cold]
+    fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Deserialize::deserialize(deserializer).map(|v| IntTagOrContent::Other(Content::Newtype(Box::new(v))))
+    }
+
+    #[cold]
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
+        while let Some(elem) = seq.next_element()? {
+            vec.push(elem);
         }
+        Ok(IntTagOrContent::Other(Content::Seq(vec.into_boxed_slice())))
+    }
+
+    #[cold]
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut vec = Vec::with_capacity(cautious_size_hint::<(Content<'de>, Content<'de>)>(
+            map.size_hint(),
+        ));
+        while let Some(kv) = map.next_entry()? {
+            vec.push(kv);
+        }
+        Ok(IntTagOrContent::Other(Content::Map(vec.into_boxed_slice())))
     }
 }
 
@@ -109,11 +255,156 @@ impl<'de> Deserialize<'de> for StrTagOrContent<'de> {
     where
         D: Deserializer<'de>,
     {
-        match Content::deserialize(deserializer)? {
-            Content::Str(s) => Ok(Self::Tag(StrTag::Borrowed(s))),
-            Content::String(s) => Ok(Self::Tag(StrTag::Owned(s))),
-            other => Ok(Self::Other(other)),
+        deserializer.deserialize_any(StrTagOrContentVisitor(PhantomData))
+    }
+}
+
+struct StrTagOrContentVisitor<'de>(PhantomData<StrTagOrContent<'de>>);
+
+impl<'de> Visitor<'de> for StrTagOrContentVisitor<'de> {
+    type Value = StrTagOrContent<'de>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a string version tag or any value")
+    }
+
+    #[inline]
+    fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Tag(StrTag::Borrowed(v)))
+    }
+
+    #[inline]
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(StrTagOrContent::Tag(StrTag::Owned(Box::from(v))))
+    }
+
+    #[inline]
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Tag(StrTag::Owned(v.into_boxed_str())))
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::Bool(v)))
+    }
+
+    fn visit_i8<E>(self, v: i8) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::I8(v)))
+    }
+
+    fn visit_i16<E>(self, v: i16) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::I16(v)))
+    }
+
+    fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::I32(v)))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::I64(v)))
+    }
+
+    fn visit_i128<E>(self, v: i128) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::I128(Box::new(v))))
+    }
+
+    fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::U8(v)))
+    }
+
+    fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::U16(v)))
+    }
+
+    fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::U32(v)))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::U64(v)))
+    }
+
+    fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::U128(Box::new(v))))
+    }
+
+    fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::F32(v)))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::F64(v)))
+    }
+
+    fn visit_char<E>(self, v: char) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::Char(v)))
+    }
+
+    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(StrTagOrContent::Other(Content::ByteBuf(Box::from(v))))
+    }
+
+    fn visit_borrowed_bytes<E>(self, v: &'de [u8]) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::Bytes(v)))
+    }
+
+    fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::ByteBuf(v.into_boxed_slice())))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::Unit))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(StrTagOrContent::Other(Content::None))
+    }
+
+    #[cold]
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Deserialize::deserialize(deserializer).map(|v| StrTagOrContent::Other(Content::Some(Box::new(v))))
+    }
+
+    #[cold]
+    fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Deserialize::deserialize(deserializer).map(|v| StrTagOrContent::Other(Content::Newtype(Box::new(v))))
+    }
+
+    #[cold]
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
+        while let Some(elem) = seq.next_element()? {
+            vec.push(elem);
         }
+        Ok(StrTagOrContent::Other(Content::Seq(vec.into_boxed_slice())))
+    }
+
+    #[cold]
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut vec = Vec::with_capacity(cautious_size_hint::<(Content<'de>, Content<'de>)>(
+            map.size_hint(),
+        ));
+        while let Some(kv) = map.next_entry()? {
+            vec.push(kv);
+        }
+        Ok(StrTagOrContent::Other(Content::Map(vec.into_boxed_slice())))
     }
 }
 

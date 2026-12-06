@@ -53,6 +53,54 @@ where
     state.end()
 }
 
+/// Concrete version tag reference used by [`FlatStructSerializer`] to avoid
+/// monomorphizing per tag type (`u64` vs `&str`).
+#[derive(Clone, Copy)]
+pub enum TagRef<'a> {
+    Int(u64),
+    Str(&'a str),
+}
+
+impl Serialize for TagRef<'_> {
+    #[inline]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match *self {
+            Self::Int(n) => serializer.serialize_u64(n),
+            Self::Str(s) => serializer.serialize_str(s),
+        }
+    }
+}
+
+/// Borrows a supported version tag (`u64` or `str`/`&str`) as a concrete [`TagRef`].
+pub trait AsTagRef {
+    /// Borrows this tag as a concrete [`TagRef`].
+    fn as_tag_ref(&self) -> TagRef<'_>;
+}
+
+impl AsTagRef for u64 {
+    #[inline]
+    fn as_tag_ref(&self) -> TagRef<'_> {
+        TagRef::Int(*self)
+    }
+}
+
+impl AsTagRef for str {
+    #[inline]
+    fn as_tag_ref(&self) -> TagRef<'_> {
+        TagRef::Str(self)
+    }
+}
+
+impl AsTagRef for &str {
+    #[inline]
+    fn as_tag_ref(&self) -> TagRef<'_> {
+        TagRef::Str(self)
+    }
+}
+
 /// Serializes an internally-tagged payload as a struct when `content` is a struct or unit.
 ///
 /// Falls back to `serialize_map` only when `content` itself serializes as a map.
@@ -68,22 +116,22 @@ pub fn serialize_internally_tagged<S, T, C>(
 ) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
-    T: Serialize + ?Sized,
+    T: AsTagRef + ?Sized,
     C: Serialize + ?Sized,
 {
     content.serialize(FlatStructSerializer {
         serializer,
         struct_name,
         tag_field,
-        tag,
+        tag: tag.as_tag_ref(),
     })
 }
 
-struct FlatStructSerializer<'a, S, T: ?Sized> {
+struct FlatStructSerializer<'a, S> {
     serializer: S,
     struct_name: &'static str,
     tag_field: &'static str,
-    tag: &'a T,
+    tag: TagRef<'a>,
 }
 
 #[cold]
@@ -92,10 +140,9 @@ fn cannot_flatten<E: ser::Error>() -> E {
     ser::Error::custom("can only flatten structs and maps")
 }
 
-impl<S, T> Serializer for FlatStructSerializer<'_, S, T>
+impl<S> Serializer for FlatStructSerializer<'_, S>
 where
     S: Serializer,
-    T: Serialize + ?Sized,
 {
     type Ok = S::Ok;
     type Error = S::Error;
@@ -174,7 +221,7 @@ where
 
     fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
         let mut state = self.serializer.serialize_struct(self.struct_name, 1)?;
-        state.serialize_field(self.tag_field, self.tag)?;
+        state.serialize_field(self.tag_field, &self.tag)?;
         state.end()
     }
 
@@ -237,13 +284,13 @@ where
 
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
         let mut map = self.serializer.serialize_map(len.map(|n| n + 1))?;
-        map.serialize_entry(self.tag_field, self.tag)?;
+        map.serialize_entry(self.tag_field, &self.tag)?;
         Ok(map)
     }
 
     fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Self::SerializeStruct, Self::Error> {
         let mut state = self.serializer.serialize_struct(self.struct_name, len + 1)?;
-        state.serialize_field(self.tag_field, self.tag)?;
+        state.serialize_field(self.tag_field, &self.tag)?;
         Ok(state)
     }
 
