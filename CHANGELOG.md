@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.5.1](https://github.com/LittleTealeaf/backwards-compat/compare/v4.5.0...v4.5.1) (2026-12-06)
+
+
+### Performance Improvements
+
+* optimize streaming hot paths and reduce monomorphized code size ([#124](https://github.com/LittleTealeaf/backwards-compat/issues/124)) ([995eea0](https://github.com/LittleTealeaf/backwards-compat/commit/995eea0e840f4a6ae47f7a3d52146b7ef3711c03))
+
 ## [4.5.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.4.1...v4.5.0) (2026-12-04)
 
 
