@@ -15,6 +15,18 @@ pub struct RemainingMapDeserializer<'de, M> {
     _marker: PhantomData<&'de ()>,
 }
 
+impl<M> RemainingMapDeserializer<'_, M> {
+    /// Wraps an arbitrary [`MapAccess`] directly without [`FlatMapAccess`] key remapping.
+    #[inline]
+    #[must_use]
+    pub const fn from_map_access(map: M) -> Self {
+        Self {
+            map,
+            _marker: PhantomData,
+        }
+    }
+}
+
 impl<M> RemainingMapDeserializer<'_, FlatMapAccess<M>> {
     #[inline]
     #[must_use]

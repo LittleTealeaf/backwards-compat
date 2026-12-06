@@ -1,6 +1,5 @@
 use super::adjacent::OptionForwardingDeserializer;
-use super::cautious_size_hint;
-use crate::de::content::{Content, ContentRefDeserializer};
+use crate::de::content::{Content, ContentRefDeserializer, collect_seq_content};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -36,18 +35,6 @@ where
     handler
         .dispatch_de(ContentRefDeserializer::<de::value::Error>::new(content))
         .map_err(de::Error::custom)
-}
-
-/// Non-`H`-generic helper to collect a [`SeqAccess`] into [`Content::Seq`].
-fn collect_seq_content<'de, A>(mut seq: A) -> Result<Content<'de>, A::Error>
-where
-    A: SeqAccess<'de>,
-{
-    let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
-    while let Some(elem) = seq.next_element()? {
-        vec.push(elem);
-    }
-    Ok(Content::Seq(vec.into_boxed_slice()))
 }
 
 impl<'de, H> Visitor<'de> for UntaggedSingleVisitor<H>

@@ -2,7 +2,7 @@ mod content;
 mod streaming;
 mod tag;
 
-pub use content::{Content, ContentDeserializer, ContentRefDeserializer};
+pub use content::{Content, ContentRefDeserializer};
 pub use streaming::{
     AdjacentKey, AdjacentKeyResult, AdjacentMapDispatch, ExtField, ExtFieldDeserialize, IntTagMode,
     InternalKey, InternalKeyResult, InternalMapDispatch, OptionForwardingDeserializer,

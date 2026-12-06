@@ -1,5 +1,4 @@
 mod borrowed;
-mod owned;
 
 #[cfg(test)]
 mod tests;
@@ -14,8 +13,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Unexpected, Visitor};
 
-pub use borrowed::ContentRefDeserializer;
-pub use owned::ContentDeserializer;
+pub use borrowed::{ContentRefDeserializer, MapRefDeserializer};
 
 #[derive(Debug)]
 pub enum Content<'de> {
@@ -41,8 +39,40 @@ pub enum Content<'de> {
     Some(Box<Self>),
     Unit,
     Newtype(Box<Self>),
-    Seq(Box<[Self]>),
-    Map(Box<[(Self, Self)]>),
+    Seq(Box<Vec<Self>>),
+    Map(Box<Vec<(Self, Self)>>),
+}
+
+/// Shared cold helper that collects a [`SeqAccess`] into [`Content::Seq`] without
+/// shrinking the backing `Vec`, deduplicating sequence buffering across all visitors.
+#[cold]
+#[inline(never)]
+pub fn collect_seq_content<'de, A>(mut seq: A) -> Result<Content<'de>, A::Error>
+where
+    A: SeqAccess<'de>,
+{
+    let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
+    while let Some(elem) = seq.next_element()? {
+        vec.push(elem);
+    }
+    Ok(Content::Seq(Box::new(vec)))
+}
+
+/// Shared cold helper that collects a [`MapAccess`] into [`Content::Map`] without
+/// shrinking the backing `Vec`, deduplicating map buffering across all visitors.
+#[cold]
+#[inline(never)]
+pub fn collect_map_content<'de, A>(mut map: A) -> Result<Content<'de>, A::Error>
+where
+    A: MapAccess<'de>,
+{
+    let mut vec = Vec::with_capacity(cautious_size_hint::<(Content<'de>, Content<'de>)>(
+        map.size_hint(),
+    ));
+    while let Some(kv) = map.next_entry()? {
+        vec.push(kv);
+    }
+    Ok(Content::Map(Box::new(vec)))
 }
 
 impl Content<'_> {
@@ -204,27 +234,17 @@ impl<'de> Visitor<'de> for ContentVisitor<'de> {
         Deserialize::deserialize(deserializer).map(|v| Content::Newtype(Box::new(v)))
     }
 
-    fn visit_seq<V>(self, mut seq: V) -> Result<Self::Value, V::Error>
+    fn visit_seq<V>(self, seq: V) -> Result<Self::Value, V::Error>
     where
         V: SeqAccess<'de>,
     {
-        let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
-        while let Some(e) = seq.next_element()? {
-            vec.push(e);
-        }
-        Ok(Content::Seq(vec.into_boxed_slice()))
+        collect_seq_content(seq)
     }
 
-    fn visit_map<V>(self, mut map: V) -> Result<Self::Value, V::Error>
+    fn visit_map<V>(self, map: V) -> Result<Self::Value, V::Error>
     where
         V: MapAccess<'de>,
     {
-        let mut vec = Vec::with_capacity(cautious_size_hint::<(Content<'de>, Content<'de>)>(
-            map.size_hint(),
-        ));
-        while let Some(kv) = map.next_entry()? {
-            vec.push(kv);
-        }
-        Ok(Content::Map(vec.into_boxed_slice()))
+        collect_map_content(map)
     }
 }

@@ -1,5 +1,4 @@
-use super::cautious_size_hint;
-use crate::de::content::Content;
+use crate::de::content::{Content, collect_map_content, collect_seq_content};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -196,29 +195,19 @@ impl<'de> Visitor<'de> for InternalKeyVisitor<'_, 'de> {
     }
 
     #[cold]
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
     where
         A: SeqAccess<'de>,
     {
-        let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
-        while let Some(elem) = seq.next_element()? {
-            vec.push(elem);
-        }
-        Ok(InternalKeyResult::Other(Content::Seq(vec.into_boxed_slice())))
+        collect_seq_content(seq).map(InternalKeyResult::Other)
     }
 
     #[cold]
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,
     {
-        let mut vec = Vec::with_capacity(cautious_size_hint::<(Content<'de>, Content<'de>)>(
-            map.size_hint(),
-        ));
-        while let Some(kv) = map.next_entry()? {
-            vec.push(kv);
-        }
-        Ok(InternalKeyResult::Other(Content::Map(vec.into_boxed_slice())))
+        collect_map_content(map).map(InternalKeyResult::Other)
     }
 }
 
@@ -526,11 +515,7 @@ impl<'de, const CAPTURE_OTHER: bool> Visitor<'de> for AdjacentKeyVisitor<'_, 'de
         A: SeqAccess<'de>,
     {
         if CAPTURE_OTHER {
-            let mut vec = Vec::with_capacity(cautious_size_hint::<Content<'de>>(seq.size_hint()));
-            while let Some(elem) = seq.next_element()? {
-                vec.push(elem);
-            }
-            Ok(AdjacentKeyResult::Other(Content::Seq(vec.into_boxed_slice())))
+            collect_seq_content(seq).map(AdjacentKeyResult::Other)
         } else {
             while seq.next_element::<IgnoredAny>()?.is_some() {}
             Ok(AdjacentKeyResult::Ignored)
@@ -543,13 +528,7 @@ impl<'de, const CAPTURE_OTHER: bool> Visitor<'de> for AdjacentKeyVisitor<'_, 'de
         A: MapAccess<'de>,
     {
         if CAPTURE_OTHER {
-            let mut vec = Vec::with_capacity(cautious_size_hint::<(Content<'de>, Content<'de>)>(
-                map.size_hint(),
-            ));
-            while let Some(kv) = map.next_entry()? {
-                vec.push(kv);
-            }
-            Ok(AdjacentKeyResult::Other(Content::Map(vec.into_boxed_slice())))
+            collect_map_content(map).map(AdjacentKeyResult::Other)
         } else {
             while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
             Ok(AdjacentKeyResult::Ignored)

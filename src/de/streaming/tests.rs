@@ -5,7 +5,7 @@
     reason = "unit tests"
 )]
 use super::*;
-use crate::de::content::{Content, ContentDeserializer};
+use crate::de::content::{Content, ContentRefDeserializer};
 use alloc::borrow::ToOwned as _;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -66,19 +66,18 @@ fn test_internal_key_matches_bytes_and_primitives() {
     ));
 
     let res = InternalKey::new("version")
-        .deserialize(ContentDeserializer::<ValueError>::new(Content::U64(42)))
+        .deserialize(ContentRefDeserializer::<ValueError>::new(&Content::U64(42)))
         .unwrap();
     assert!(matches!(res, InternalKeyResult::Other(Content::U64(42))));
 
     let res = InternalKey::new("version")
-        .deserialize(ContentDeserializer::<ValueError>::new(Content::Bool(true)))
+        .deserialize(ContentRefDeserializer::<ValueError>::new(&Content::Bool(true)))
         .unwrap();
     assert!(matches!(res, InternalKeyResult::Other(Content::Bool(true))));
 
+    let seq_content = Content::Seq(Box::new(vec![Content::U8(1)]));
     let res = InternalKey::new("version")
-        .deserialize(ContentDeserializer::<ValueError>::new(Content::Seq(
-            vec![Content::U8(1)].into_boxed_slice(),
-        )))
+        .deserialize(ContentRefDeserializer::<ValueError>::new(&seq_content))
         .unwrap();
     assert!(matches!(
         res,
@@ -111,17 +110,15 @@ fn test_adjacent_key_without_capture() {
     ));
 
     // Nested container key is drained and ignored without error.
+    let seq_content = Content::Seq(Box::new(vec![Content::U64(1), Content::Str("a")]));
     let res = key
-        .deserialize(ContentDeserializer::<ValueError>::new(Content::Seq(
-            vec![Content::U64(1), Content::Str("a")].into_boxed_slice(),
-        )))
+        .deserialize(ContentRefDeserializer::<ValueError>::new(&seq_content))
         .unwrap();
     assert!(matches!(res, AdjacentKeyResult::Ignored));
 
+    let map_content = Content::Map(Box::new(vec![(Content::Str("k"), Content::U64(2))]));
     let res = key
-        .deserialize(ContentDeserializer::<ValueError>::new(Content::Map(
-            vec![(Content::Str("k"), Content::U64(2))].into_boxed_slice(),
-        )))
+        .deserialize(ContentRefDeserializer::<ValueError>::new(&map_content))
         .unwrap();
     assert!(matches!(res, AdjacentKeyResult::Ignored));
 }
@@ -152,7 +149,7 @@ fn test_adjacent_key_with_capture() {
     assert!(matches!(key.deserialize(de).unwrap(), AdjacentKeyResult::Content));
 
     let res = key
-        .deserialize(ContentDeserializer::<ValueError>::new(Content::I32(-7)))
+        .deserialize(ContentRefDeserializer::<ValueError>::new(&Content::I32(-7)))
         .unwrap();
     assert!(matches!(res, AdjacentKeyResult::Other(Content::I32(-7))));
 }
@@ -790,21 +787,15 @@ fn test_read_adjacent_content_empty_key_trailing_keys_and_zero_copy() {
 
 #[test]
 fn test_adjacent_key_enum_and_wrapped_draining() {
-    struct EnumOnlyDe;
+    struct EnumOnlyDe<'a>(&'a Content<'a>);
 
-    impl<'de> de::Deserializer<'de> for EnumOnlyDe {
+    impl<'de> de::Deserializer<'de> for EnumOnlyDe<'de> {
         type Error = ValueError;
 
         fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
             visitor.visit_enum(serde::de::value::MapAccessDeserializer::new(
                 serde::de::value::MapDeserializer::<_, ValueError>::new(
-                    [(
-                        "Var",
-                        ContentDeserializer::<ValueError>::new(Content::Map(
-                            vec![(Content::Str("k"), Content::U8(1))].into_boxed_slice(),
-                        )),
-                    )]
-                    .into_iter(),
+                    [("Var", ContentRefDeserializer::<ValueError>::new(self.0))].into_iter(),
                 ),
             ))
         }
@@ -816,31 +807,35 @@ fn test_adjacent_key_enum_and_wrapped_draining() {
         }
     }
 
+    let enum_payload = Content::Map(Box::new(vec![(Content::Str("k"), Content::U8(1))]));
+
     let ignore_key = AdjacentKey::<false>::new("version", "content");
     assert!(matches!(
-        ignore_key.deserialize(EnumOnlyDe).unwrap(),
+        ignore_key.deserialize(EnumOnlyDe(&enum_payload)).unwrap(),
         AdjacentKeyResult::Ignored
     ));
 
     let capture_key = AdjacentKey::<true>::new("version", "content");
-    let _ = capture_key.deserialize(EnumOnlyDe).unwrap_err();
+    let _ = capture_key.deserialize(EnumOnlyDe(&enum_payload)).unwrap_err();
 
-    let some_content = Content::Some(Box::new(Content::Seq(
-        vec![Content::U8(1), Content::U8(2)].into_boxed_slice(),
-    )));
+    let some_content = Content::Some(Box::new(Content::Seq(Box::new(vec![
+        Content::U8(1),
+        Content::U8(2),
+    ]))));
     assert!(matches!(
         ignore_key
-            .deserialize(ContentDeserializer::<ValueError>::new(some_content))
+            .deserialize(ContentRefDeserializer::<ValueError>::new(&some_content))
             .unwrap(),
         AdjacentKeyResult::Ignored
     ));
 
-    let newtype_content = Content::Newtype(Box::new(Content::Map(
-        vec![(Content::Str("x"), Content::U8(9))].into_boxed_slice(),
-    )));
+    let newtype_content = Content::Newtype(Box::new(Content::Map(Box::new(vec![(
+        Content::Str("x"),
+        Content::U8(9),
+    )]))));
     assert!(matches!(
         ignore_key
-            .deserialize(ContentDeserializer::<ValueError>::new(newtype_content))
+            .deserialize(ContentRefDeserializer::<ValueError>::new(&newtype_content))
             .unwrap(),
         AdjacentKeyResult::Ignored
     ));

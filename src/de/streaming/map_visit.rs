@@ -1,8 +1,9 @@
 use super::adjacent::drain_map;
 use super::keys::{AdjacentKey, AdjacentKeyResult, InternalKey, InternalKeyResult};
 use super::map_de::RemainingMapDeserializer;
-use crate::de::content::{Content, ContentRefDeserializer};
+use crate::de::content::{Content, ContentRefDeserializer, MapRefDeserializer};
 use crate::de::tag::{IntTagOrContent, StrTag, StrTagOrContent};
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
@@ -106,14 +107,14 @@ type InternalScanOutput<'de, Tag> = (Tag, Option<MapEntries<'de>>);
 
 enum InternalScanResult<'de, Tag> {
     TaggedStreaming(Tag),
-    TaggedPrefix(Tag, Vec<MapEntry<'de>>),
-    Untagged(alloc::boxed::Box<[MapEntry<'de>]>),
+    TaggedPrefix(Tag, MapEntries<'de>),
+    Untagged(MapEntries<'de>),
 }
 
 enum AdjacentScanResult<'de, Tag> {
     TaggedStreaming(Tag),
     TaggedBuffered(Tag, Content<'de>),
-    Untagged(alloc::boxed::Box<[MapEntry<'de>]>),
+    Untagged(MapEntries<'de>),
 }
 
 /// Cold-path continuation of [`scan_internal_map`] when the first key is not `tag_field`.
@@ -155,14 +156,17 @@ where
 /// after an out-of-order tag has been validated.
 #[cold]
 #[inline(never)]
-fn finish_buffer_map<'de, A>(mut entries: Vec<MapEntry<'de>>, map: &mut A) -> Result<Content<'de>, A::Error>
+fn finish_buffer_map<'de, A>(
+    mut entries: Vec<MapEntry<'de>>,
+    map: &mut A,
+) -> Result<MapEntries<'de>, A::Error>
 where
     A: MapAccess<'de>,
 {
     while let Some(kv) = map.next_entry::<Content<'de>, Content<'de>>()? {
         entries.push(kv);
     }
-    Ok(Content::Map(entries.into_boxed_slice()))
+    Ok(entries)
 }
 
 /// Non-`H`-generic scanner for internally-tagged maps (without untagged fallback).
@@ -219,7 +223,7 @@ where
             }
         }
     }
-    Ok(InternalScanResult::Untagged(entries.into_boxed_slice()))
+    Ok(InternalScanResult::Untagged(entries))
 }
 
 /// Non-`H`-generic scanner for internally-tagged maps with untagged fallback.
@@ -234,7 +238,7 @@ where
     A: MapAccess<'de>,
 {
     let Some(first_key) = map.next_key_seed(InternalKey::new(tag_field))? else {
-        return Ok(InternalScanResult::Untagged(alloc::boxed::Box::new([])));
+        return Ok(InternalScanResult::Untagged(Vec::new()));
     };
     let first_entry = match first_key {
         InternalKeyResult::Tag => match TM::into_tag_or_other(map.next_value::<TM::TagOrContent>()?) {
@@ -324,7 +328,27 @@ where
         }
     }
 
-    Ok(AdjacentScanResult::Untagged(prefix.into_boxed_slice()))
+    Ok(AdjacentScanResult::Untagged(prefix))
+}
+
+#[cold]
+#[inline(never)]
+fn dispatch_buffered_internal_map<'de, TM, H, E>(
+    handler: H,
+    tag: TM::TagArg<'_>,
+    entries: &[MapEntry<'de>],
+) -> Result<H::Value, E>
+where
+    TM: TagMode<'de>,
+    H: InternalMapDispatch<'de, TM>,
+    E: de::Error,
+{
+    handler
+        .dispatch_tagged(
+            tag,
+            RemainingMapDeserializer::from_map_access(MapRefDeserializer::<de::value::Error>::new(entries)),
+        )
+        .map_err(de::Error::custom)
 }
 
 #[cold]
@@ -363,8 +387,8 @@ where
         (tag, Some(prefix)) => {
             let tag_arg = TM::as_arg(&tag);
             H::validate_tag(tag_arg).map_err(de::Error::custom)?;
-            let content = finish_buffer_map(prefix, &mut map)?;
-            dispatch_buffered_tagged::<TM, H, A::Error>(handler, TM::as_arg(&tag), &content)
+            let entries = finish_buffer_map(prefix, &mut map)?;
+            dispatch_buffered_internal_map::<TM, H, A::Error>(handler, TM::as_arg(&tag), &entries)
         }
     }
 }
@@ -390,10 +414,10 @@ where
         }
         InternalScanResult::TaggedPrefix(tag, prefix) => {
             H::validate_tag(TM::as_arg(&tag)).map_err(de::Error::custom)?;
-            let content = finish_buffer_map(prefix, &mut map)?;
-            dispatch_buffered_tagged::<TM, H, A::Error>(handler, TM::as_arg(&tag), &content)
+            let entries = finish_buffer_map(prefix, &mut map)?;
+            dispatch_buffered_internal_map::<TM, H, A::Error>(handler, TM::as_arg(&tag), &entries)
         }
-        InternalScanResult::Untagged(entries) => fallback(handler, Content::Map(entries)),
+        InternalScanResult::Untagged(entries) => fallback(handler, Content::Map(Box::new(entries))),
     }
 }
 
@@ -445,7 +469,7 @@ where
             drain_map(&mut map)?;
             Ok(res)
         }
-        AdjacentScanResult::Untagged(entries) => fallback(handler, Content::Map(entries)),
+        AdjacentScanResult::Untagged(entries) => fallback(handler, Content::Map(Box::new(entries))),
     }
 }
 
