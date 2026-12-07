@@ -123,7 +123,7 @@ fn test_entry_and_per_attr_cold_internal_and_as_version() {
     let ok_v2: Item = serde_json::from_str(r#"{"version":2,"name":"two","count":4}"#).unwrap();
     assert_eq!(ok_v2.count, 4);
     let err_v2 = serde_json::from_str::<Item>(r#"{"version":2,"name":"","count":4}"#);
-    assert!(err_v2.is_err());
+    let _ = err_v2.unwrap_err();
 
     // Cold as_version(1) and as_version(2)
     let v1_json = serde_json::to_string(&cur.as_version(1)).unwrap();
