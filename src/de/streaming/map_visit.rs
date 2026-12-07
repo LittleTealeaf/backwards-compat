@@ -1,5 +1,7 @@
 use super::adjacent::drain_map;
-use super::keys::{AdjacentKey, AdjacentKeyResult, InternalKey, InternalKeyResult};
+use super::keys::{
+    AdjacentKey, AdjacentKeyResult, AdjacentTagKey, AdjacentTagKeyResult, InternalKey, InternalKeyResult,
+};
 use super::map_de::RemainingMapDeserializer;
 use crate::de::content::{Content, ContentRefDeserializer, MapRefDeserializer};
 use crate::de::tag::{IntTagOrContent, StrTag, StrTagOrContent};
@@ -253,7 +255,51 @@ where
     scan_internal_map_untagged_prefix::<TM, A>(map, tag_field, first_entry)
 }
 
+/// Cold-path continuation of [`scan_adjacent_map`] when the first key is not `tag_field`.
+#[cold]
+#[inline(never)]
+fn scan_adjacent_map_slow<'de, TM, A>(
+    map: &mut A,
+    tag_field: &'static str,
+    content_field: &'static str,
+    first_key: AdjacentTagKeyResult,
+) -> Result<(TM::OwnedTag, Option<Content<'de>>), A::Error>
+where
+    TM: TagMode<'de>,
+    A: MapAccess<'de>,
+{
+    let mut buffered_content: Option<Content<'de>> = match first_key {
+        AdjacentTagKeyResult::Content => Some(map.next_value::<Content<'de>>()?),
+        AdjacentTagKeyResult::Ignored => {
+            let _ = map.next_value::<IgnoredAny>()?;
+            None
+        }
+        AdjacentTagKeyResult::Tag => unreachable!("tag-first case is handled on the fast path"),
+    };
+    while let Some(key) = map.next_key_seed(AdjacentTagKey::new(tag_field, content_field))? {
+        match key {
+            AdjacentTagKeyResult::Tag => {
+                let tag = map.next_value::<TM::OwnedTag>()?;
+                return Ok((tag, buffered_content));
+            }
+            AdjacentTagKeyResult::Content => {
+                if buffered_content.is_some() {
+                    return Err(de::Error::duplicate_field(content_field));
+                }
+                buffered_content = Some(map.next_value::<Content<'de>>()?);
+            }
+            AdjacentTagKeyResult::Ignored => {
+                let _ = map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Err(de::Error::missing_field(tag_field))
+}
+
 /// Non-`H`-generic scanner for adjacently-tagged maps (without untagged fallback).
+///
+/// Fast-paths when `tag_field` is the first key using a 1-byte [`AdjacentTagKeyResult`]
+/// with no loop or `Content` stack buffering.
 fn scan_adjacent_map<'de, TM, A>(
     map: &mut A,
     tag_field: &'static str,
@@ -263,41 +309,38 @@ where
     TM: TagMode<'de>,
     A: MapAccess<'de>,
 {
-    let mut buffered_content: Option<Content<'de>> = None;
-    while let Some(key) = map.next_key_seed(AdjacentKey::<false>::new(tag_field, content_field))? {
-        match key {
-            AdjacentKeyResult::Tag => {
-                let tag = map.next_value::<TM::OwnedTag>()?;
-                return Ok((tag, buffered_content));
-            }
-            AdjacentKeyResult::Content => {
-                if buffered_content.is_some() {
-                    return Err(de::Error::duplicate_field(content_field));
-                }
-                buffered_content = Some(map.next_value::<Content<'de>>()?);
-            }
-            AdjacentKeyResult::Ignored | AdjacentKeyResult::Other(_) => {
-                let _ = map.next_value::<IgnoredAny>()?;
-            }
+    let Some(first_key) = map.next_key_seed(AdjacentTagKey::new(tag_field, content_field))? else {
+        return Err(de::Error::missing_field(tag_field));
+    };
+    match first_key {
+        AdjacentTagKeyResult::Tag => {
+            let tag = map.next_value::<TM::OwnedTag>()?;
+            Ok((tag, None))
         }
+        other => scan_adjacent_map_slow::<TM, A>(map, tag_field, content_field, other),
     }
-    Err(de::Error::missing_field(tag_field))
 }
 
-/// Non-`H`-generic scanner for adjacently-tagged maps with untagged fallback.
-fn scan_adjacent_map_untagged<'de, TM, A>(
+/// Cold-path continuation of [`scan_adjacent_map_untagged`] when the first entry is not a valid tag.
+#[cold]
+#[inline(never)]
+fn scan_adjacent_map_untagged_slow<'de, TM, A>(
     map: &mut A,
     tag_field: &'static str,
     content_field: &'static str,
+    first_entry: MapEntry<'de>,
+    first_is_content: bool,
 ) -> Result<AdjacentScanResult<'de, TM::OwnedTag>, A::Error>
 where
     TM: TagMode<'de>,
     A: MapAccess<'de>,
 {
-    let mut prefix: Vec<(Content<'de>, Content<'de>)> = Vec::new();
-    let mut buffered_content_idx: Option<usize> = None;
+    let mut prefix: Vec<MapEntry<'de>> =
+        Vec::with_capacity(super::cautious_size_hint::<MapEntry<'de>>(map.size_hint()).saturating_add(1));
+    prefix.push(first_entry);
+    let mut buffered_content_idx: Option<usize> = first_is_content.then_some(0);
 
-    while let Some(key) = map.next_key_seed(AdjacentKey::<true>::new(tag_field, content_field))? {
+    while let Some(key) = map.next_key_seed(AdjacentKey::new(tag_field, content_field))? {
         match key {
             AdjacentKeyResult::Tag => match TM::into_tag_or_other(map.next_value::<TM::TagOrContent>()?) {
                 Ok(tag) => {
@@ -322,13 +365,42 @@ where
                 let v = map.next_value::<Content<'de>>()?;
                 prefix.push((k, v));
             }
-            AdjacentKeyResult::Ignored => {
-                let _ = map.next_value::<IgnoredAny>()?;
-            }
         }
     }
 
     Ok(AdjacentScanResult::Untagged(prefix))
+}
+
+/// Non-`H`-generic scanner for adjacently-tagged maps with untagged fallback.
+///
+/// Fast-paths when `tag_field` is the first key and holds a valid tag with zero heap allocation.
+fn scan_adjacent_map_untagged<'de, TM, A>(
+    map: &mut A,
+    tag_field: &'static str,
+    content_field: &'static str,
+) -> Result<AdjacentScanResult<'de, TM::OwnedTag>, A::Error>
+where
+    TM: TagMode<'de>,
+    A: MapAccess<'de>,
+{
+    let Some(first_key) = map.next_key_seed(AdjacentKey::new(tag_field, content_field))? else {
+        return Ok(AdjacentScanResult::Untagged(Vec::new()));
+    };
+    let (first_entry, first_is_content) = match first_key {
+        AdjacentKeyResult::Tag => match TM::into_tag_or_other(map.next_value::<TM::TagOrContent>()?) {
+            Ok(tag) => return Ok(AdjacentScanResult::TaggedStreaming(tag)),
+            Err(other) => ((Content::Str(tag_field), other), false),
+        },
+        AdjacentKeyResult::Content => {
+            let v = map.next_value::<Content<'de>>()?;
+            ((Content::Str(content_field), v), true)
+        }
+        AdjacentKeyResult::Other(k) => {
+            let v = map.next_value::<Content<'de>>()?;
+            ((k, v), false)
+        }
+    };
+    scan_adjacent_map_untagged_slow::<TM, A>(map, tag_field, content_field, first_entry, first_is_content)
 }
 
 #[cold]

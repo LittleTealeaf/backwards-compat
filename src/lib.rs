@@ -177,14 +177,14 @@ pub mod __private {
     pub use serde::de::value::Error as ContentError;
 
     pub use crate::de::{
-        AdjacentKey, AdjacentKeyResult, AdjacentMapDispatch, Content, ContentRefDeserializer, ExtField,
-        ExtFieldDeserialize, IntTagMode, IntTagOrContent, InternalKey, InternalKeyResult,
-        InternalMapDispatch, OptionForwardingDeserializer, RemainingMapDeserializer, StrTag, StrTagMode,
-        StrTagOrContent, TagMode, UntaggedMultiDispatch, UntaggedMultiVisitor, UntaggedSingleDispatch,
-        UntaggedSingleVisitor, cautious_size_hint, drain_map, read_adjacent_content, seek_adjacent_content,
-        unknown_int_version_error, unknown_int_version_error_joined, unknown_str_version_error,
-        unknown_str_version_error_joined, visit_adjacent_map, visit_adjacent_map_untagged,
-        visit_internal_map, visit_internal_map_untagged,
+        AdjacentKey, AdjacentKeyResult, AdjacentMapDispatch, AdjacentTagKey, AdjacentTagKeyResult, Content,
+        ContentRefDeserializer, ExtField, ExtFieldDeserialize, IntTagMode, IntTagOrContent, InternalKey,
+        InternalKeyResult, InternalMapDispatch, OptionForwardingDeserializer, RemainingMapDeserializer,
+        StrTag, StrTagMode, StrTagOrContent, TagMode, UntaggedMultiDispatch, UntaggedMultiVisitor,
+        UntaggedSingleDispatch, UntaggedSingleVisitor, cautious_size_hint, drain_map, read_adjacent_content,
+        seek_adjacent_content, unknown_int_version_error, unknown_int_version_error_joined,
+        unknown_str_version_error, unknown_str_version_error_joined, visit_adjacent_map,
+        visit_adjacent_map_untagged, visit_internal_map, visit_internal_map_untagged,
     };
     #[cfg(feature = "schemars")]
     pub use crate::schema::{
