@@ -4,12 +4,12 @@ mod tag;
 
 pub use content::{Content, ContentRefDeserializer};
 pub use streaming::{
-    AdjacentKey, AdjacentKeyResult, AdjacentMapDispatch, ExtField, ExtFieldDeserialize, IntTagMode,
-    InternalKey, InternalKeyResult, InternalMapDispatch, OptionForwardingDeserializer,
-    RemainingMapDeserializer, StrTagMode, TagMode, UntaggedMultiDispatch, UntaggedMultiVisitor,
-    UntaggedSingleDispatch, UntaggedSingleVisitor, cautious_size_hint, drain_map, read_adjacent_content,
-    seek_adjacent_content, visit_adjacent_map, visit_adjacent_map_untagged, visit_internal_map,
-    visit_internal_map_untagged,
+    AdjacentKey, AdjacentKeyResult, AdjacentMapDispatch, AdjacentTagKey, AdjacentTagKeyResult, ExtField,
+    ExtFieldDeserialize, IntTagMode, InternalKey, InternalKeyResult, InternalMapDispatch,
+    OptionForwardingDeserializer, RemainingMapDeserializer, StrTagMode, TagMode, UntaggedMultiDispatch,
+    UntaggedMultiVisitor, UntaggedSingleDispatch, UntaggedSingleVisitor, cautious_size_hint, drain_map,
+    read_adjacent_content, seek_adjacent_content, visit_adjacent_map, visit_adjacent_map_untagged,
+    visit_internal_map, visit_internal_map_untagged,
 };
 pub use tag::{
     IntTagOrContent, StrTag, StrTagOrContent, unknown_int_version_error, unknown_int_version_error_joined,

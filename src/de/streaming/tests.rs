@@ -89,43 +89,37 @@ fn test_internal_key_matches_bytes_and_primitives() {
 
 #[test]
 fn test_adjacent_key_without_capture() {
-    let key = AdjacentKey::<false>::new("version", "data");
+    assert_eq!(core::mem::size_of::<AdjacentTagKeyResult>(), 1);
+    assert_eq!(core::mem::size_of::<Option<AdjacentTagKeyResult>>(), 1);
+
+    let key = AdjacentTagKey::new("version", "data");
 
     let mut de = serde_json::Deserializer::from_str(r#""version""#);
-    assert!(matches!(
-        key.deserialize(&mut de).unwrap(),
-        AdjacentKeyResult::Tag
-    ));
+    assert_eq!(key.deserialize(&mut de).unwrap(), AdjacentTagKeyResult::Tag);
 
     let mut de = serde_json::Deserializer::from_str(r#""data""#);
-    assert!(matches!(
-        key.deserialize(&mut de).unwrap(),
-        AdjacentKeyResult::Content
-    ));
+    assert_eq!(key.deserialize(&mut de).unwrap(), AdjacentTagKeyResult::Content);
 
     let mut de = serde_json::Deserializer::from_str(r#""extra""#);
-    assert!(matches!(
-        key.deserialize(&mut de).unwrap(),
-        AdjacentKeyResult::Ignored
-    ));
+    assert_eq!(key.deserialize(&mut de).unwrap(), AdjacentTagKeyResult::Ignored);
 
     // Nested container key is drained and ignored without error.
     let seq_content = Content::Seq(Box::new(vec![Content::U64(1), Content::Str("a")]));
     let res = key
         .deserialize(ContentRefDeserializer::<ValueError>::new(&seq_content))
         .unwrap();
-    assert!(matches!(res, AdjacentKeyResult::Ignored));
+    assert_eq!(res, AdjacentTagKeyResult::Ignored);
 
     let map_content = Content::Map(Box::new(vec![(Content::Str("k"), Content::U64(2))]));
     let res = key
         .deserialize(ContentRefDeserializer::<ValueError>::new(&map_content))
         .unwrap();
-    assert!(matches!(res, AdjacentKeyResult::Ignored));
+    assert_eq!(res, AdjacentTagKeyResult::Ignored);
 }
 
 #[test]
 fn test_adjacent_key_with_capture() {
-    let key = AdjacentKey::<true>::new("version", "data");
+    let key = AdjacentKey::new("version", "data");
 
     let mut de = serde_json::Deserializer::from_str(r#""version""#);
     assert!(matches!(
@@ -405,8 +399,8 @@ fn test_read_adjacent_content_streams_and_drains() {
         where
             A: MapAccess<'de>,
         {
-            let key = map.next_key_seed(AdjacentKey::<false>::new("version", "data"))?;
-            assert!(matches!(key, Some(AdjacentKeyResult::Tag)));
+            let key = map.next_key_seed(AdjacentTagKey::new("version", "data"))?;
+            assert_eq!(key, Some(AdjacentTagKeyResult::Tag));
             let ver: u64 = map.next_value()?;
             let val: SimpleStruct = read_adjacent_content(&mut map, "data")?;
             Ok((ver, val))
@@ -708,8 +702,8 @@ fn test_read_adjacent_content_empty_key_trailing_keys_and_zero_copy() {
                     formatter.write_str("adjacently-tagged map")
                 }
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let first = map.next_key_seed(AdjacentKey::<false>::new("version", "content"))?;
-                    assert!(matches!(first, Some(AdjacentKeyResult::Tag)));
+                    let first = map.next_key_seed(AdjacentTagKey::new("version", "content"))?;
+                    assert_eq!(first, Some(AdjacentTagKeyResult::Tag));
                     let version: u64 = map.next_value()?;
                     let payload: BorrowedPair<'de> = read_adjacent_content(&mut map, "content")?;
                     Ok(AdjItem { version, payload })
@@ -809,36 +803,36 @@ fn test_adjacent_key_enum_and_wrapped_draining() {
 
     let enum_payload = Content::Map(Box::new(vec![(Content::Str("k"), Content::U8(1))]));
 
-    let ignore_key = AdjacentKey::<false>::new("version", "content");
-    assert!(matches!(
+    let ignore_key = AdjacentTagKey::new("version", "content");
+    assert_eq!(
         ignore_key.deserialize(EnumOnlyDe(&enum_payload)).unwrap(),
-        AdjacentKeyResult::Ignored
-    ));
+        AdjacentTagKeyResult::Ignored
+    );
 
-    let capture_key = AdjacentKey::<true>::new("version", "content");
+    let capture_key = AdjacentKey::new("version", "content");
     let _ = capture_key.deserialize(EnumOnlyDe(&enum_payload)).unwrap_err();
 
     let some_content = Content::Some(Box::new(Content::Seq(Box::new(vec![
         Content::U8(1),
         Content::U8(2),
     ]))));
-    assert!(matches!(
+    assert_eq!(
         ignore_key
             .deserialize(ContentRefDeserializer::<ValueError>::new(&some_content))
             .unwrap(),
-        AdjacentKeyResult::Ignored
-    ));
+        AdjacentTagKeyResult::Ignored
+    );
 
     let newtype_content = Content::Newtype(Box::new(Content::Map(Box::new(vec![(
         Content::Str("x"),
         Content::U8(9),
     )]))));
-    assert!(matches!(
+    assert_eq!(
         ignore_key
             .deserialize(ContentRefDeserializer::<ValueError>::new(&newtype_content))
             .unwrap(),
-        AdjacentKeyResult::Ignored
-    ));
+        AdjacentTagKeyResult::Ignored
+    );
 }
 
 #[test]

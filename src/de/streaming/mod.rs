@@ -8,7 +8,9 @@ mod untagged;
 mod tests;
 
 pub use adjacent::{OptionForwardingDeserializer, drain_map, read_adjacent_content, seek_adjacent_content};
-pub use keys::{AdjacentKey, AdjacentKeyResult, InternalKey, InternalKeyResult};
+pub use keys::{
+    AdjacentKey, AdjacentKeyResult, AdjacentTagKey, AdjacentTagKeyResult, InternalKey, InternalKeyResult,
+};
 pub use map_de::RemainingMapDeserializer;
 pub use map_visit::{
     AdjacentMapDispatch, ExtField, ExtFieldDeserialize, IntTagMode, InternalMapDispatch, StrTagMode, TagMode,
