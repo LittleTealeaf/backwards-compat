@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.3](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.2...v4.6.3) (2026-12-07)
+
+
+### Performance Improvements
+
+* fast-path adjacent map scanning with 1-byte key result ([#137](https://github.com/LittleTealeaf/backwards-compat/issues/137)) ([d091f58](https://github.com/LittleTealeaf/backwards-compat/commit/d091f581a69ba4bffddce440e6373420657844e1))
+
 ## [4.6.2](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.1...v4.6.2) (2026-12-07)
 
 
