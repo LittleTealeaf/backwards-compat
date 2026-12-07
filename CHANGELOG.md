@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.4](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.3...v4.6.4) (2026-12-07)
+
+
+### Performance Improvements
+
+* remove #[inline] from AdjacentTagKey::deserialize to trim code size ([#139](https://github.com/LittleTealeaf/backwards-compat/issues/139)) ([75e8ac1](https://github.com/LittleTealeaf/backwards-compat/commit/75e8ac13463c28e3c7532f7bf416b93081210127))
+
 ## [4.6.3](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.2...v4.6.3) (2026-12-07)
 
 
