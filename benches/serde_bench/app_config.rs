@@ -7,49 +7,79 @@ mod model;
 use core::hint::black_box;
 
 use backwards_compat::Migrated;
-use criterion::Criterion;
+use gungraun::{library_benchmark, library_benchmark_group};
 use model::{AppConfig, sample_config};
 
-pub fn bench(c: &mut Criterion) {
-    let mut group = c.benchmark_group("app_config");
-    let cfg = sample_config();
+const V4_TAG_LAST: &str = r#"{"workspace_dir":"/home/dev/project","editor":{"theme":"catppuccin","tab_size":2,"soft_wrap":false,"format_on_save":true},"telemetry":false,"plugins":["lsp","git","fmt"],"channel":"stable","schema_version":4}"#;
+const V4_PARTIAL_DEFAULTS: &str = r#"{"schema_version":4,"work_dir":"/home/dev/project"}"#;
+const V1_JSON: &str = r#"{"schema_version":1,"workspace_dir":"/home/dev/project","theme":"gruvbox","tab_size":4,"telemetry":true}"#;
+const UNTAGGED_MINIMAL: &str = r#"{"workspace_dir":"/home/dev/project"}"#;
 
-    let v4_tag_first = serde_json::to_string(&cfg).expect("serialize v4 JSON");
-    let v4_tag_last = r#"{"workspace_dir":"/home/dev/project","editor":{"theme":"catppuccin","tab_size":2,"soft_wrap":false,"format_on_save":true},"telemetry":false,"plugins":["lsp","git","fmt"],"channel":"stable","schema_version":4}"#;
-    let v4_partial_defaults = r#"{"schema_version":4,"work_dir":"/home/dev/project"}"#;
-    let v1_json = r#"{"schema_version":1,"workspace_dir":"/home/dev/project","theme":"gruvbox","tab_size":4,"telemetry":true}"#;
-    let untagged_minimal = r#"{"workspace_dir":"/home/dev/project"}"#;
-    let v4_toml = toml::to_string(&cfg).expect("serialize v4 TOML");
-
-    group.bench_function("json_serialize_v4", |b| {
-        b.iter(|| serde_json::to_string(black_box(&cfg)).expect("serialize v4 JSON"));
-    });
-    group.bench_function("json_deserialize_v4_tag_first", |b| {
-        b.iter(|| serde_json::from_str::<AppConfig>(black_box(&v4_tag_first)).expect("decode v4"));
-    });
-    group.bench_function("json_deserialize_v4_tag_last", |b| {
-        b.iter(|| serde_json::from_str::<AppConfig>(black_box(v4_tag_last)).expect("decode v4"));
-    });
-    group.bench_function("json_deserialize_v4_partial_defaults", |b| {
-        b.iter(|| {
-            serde_json::from_str::<AppConfig>(black_box(v4_partial_defaults))
-                .expect("decode partial v4 with defaults and alias")
-        });
-    });
-    group.bench_function("json_deserialize_v1_cold_chain", |b| {
-        b.iter(|| serde_json::from_str::<AppConfig>(black_box(v1_json)).expect("decode v1"));
-    });
-    group.bench_function("json_deserialize_untagged_second_probe", |b| {
-        b.iter(|| {
-            serde_json::from_str::<Migrated<AppConfig>>(black_box(untagged_minimal)).expect("decode untagged")
-        });
-    });
-    group.bench_function("toml_roundtrip_v4", |b| {
-        b.iter(|| {
-            let decoded: AppConfig = toml::from_str(black_box(&v4_toml)).expect("decode TOML");
-            toml::to_string(black_box(&decoded)).expect("encode TOML")
-        });
-    });
-
-    group.finish();
+fn setup_config() -> AppConfig {
+    sample_config()
 }
+
+fn setup_v4_tag_first() -> String {
+    serde_json::to_string(&sample_config()).expect("serialize v4 JSON")
+}
+
+fn setup_v4_toml() -> String {
+    toml::to_string(&sample_config()).expect("serialize v4 TOML")
+}
+
+#[library_benchmark]
+#[bench::run(setup = setup_config)]
+fn json_serialize_v4(cfg: AppConfig) -> String {
+    black_box(serde_json::to_string(black_box(&cfg)).expect("serialize v4 JSON"))
+}
+
+#[library_benchmark]
+#[bench::run(setup = setup_v4_tag_first)]
+fn json_deserialize_v4_tag_first(v4_tag_first: String) -> AppConfig {
+    black_box(serde_json::from_str::<AppConfig>(black_box(&v4_tag_first)).expect("decode v4"))
+}
+
+#[library_benchmark]
+fn json_deserialize_v4_tag_last() -> AppConfig {
+    black_box(serde_json::from_str::<AppConfig>(black_box(V4_TAG_LAST)).expect("decode v4"))
+}
+
+#[library_benchmark]
+fn json_deserialize_v4_partial_defaults() -> AppConfig {
+    black_box(
+        serde_json::from_str::<AppConfig>(black_box(V4_PARTIAL_DEFAULTS))
+            .expect("decode partial v4 with defaults and alias"),
+    )
+}
+
+#[library_benchmark]
+fn json_deserialize_v1_cold_chain() -> AppConfig {
+    black_box(serde_json::from_str::<AppConfig>(black_box(V1_JSON)).expect("decode v1"))
+}
+
+#[library_benchmark]
+fn json_deserialize_untagged_second_probe() -> Migrated<AppConfig> {
+    black_box(
+        serde_json::from_str::<Migrated<AppConfig>>(black_box(UNTAGGED_MINIMAL)).expect("decode untagged"),
+    )
+}
+
+#[library_benchmark]
+#[bench::run(setup = setup_v4_toml)]
+fn toml_roundtrip_v4(v4_toml: String) -> String {
+    let decoded: AppConfig = toml::from_str(black_box(&v4_toml)).expect("decode TOML");
+    black_box(toml::to_string(black_box(&decoded)).expect("encode TOML"))
+}
+
+library_benchmark_group!(
+    name = group,
+    benchmarks = [
+        json_serialize_v4,
+        json_deserialize_v4_tag_first,
+        json_deserialize_v4_tag_last,
+        json_deserialize_v4_partial_defaults,
+        json_deserialize_v1_cold_chain,
+        json_deserialize_untagged_second_probe,
+        toml_roundtrip_v4,
+    ]
+);
