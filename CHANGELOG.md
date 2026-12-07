@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.5.1...v4.6.0) (2026-12-07)
+
+
+### Features
+
+* add first-class support for serde container, variant, and field attributes ([#127](https://github.com/LittleTealeaf/backwards-compat/issues/127)) ([7c26258](https://github.com/LittleTealeaf/backwards-compat/commit/7c2625876a977c75c63830b361de8b710a6eeb72))
+
 ## [4.5.1](https://github.com/LittleTealeaf/backwards-compat/compare/v4.5.0...v4.5.1) (2026-12-06)
 
 
