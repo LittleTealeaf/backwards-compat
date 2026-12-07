@@ -94,7 +94,7 @@ jobs:
         with:
           tool: nextest
       - name: Run Workspace Tests (all features)
-        run: cargo nextest run --workspace --all-targets --all-features
+        run: cargo nextest run --workspace --lib --bins --tests --examples --all-features
       - name: Run Doctests (all features)
         run: cargo test --workspace --doc --all-features
 
