@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 Declarative, compile-time verified schema versioning and backwards compatibility for [Serde](https://serde.rs/).
-
+ 
 ---
 
 ## Overview
