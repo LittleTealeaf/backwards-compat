@@ -243,7 +243,6 @@ pub enum AdjacentTagKeyResult {
 impl<'de> DeserializeSeed<'de> for AdjacentTagKey<'_> {
     type Value = AdjacentTagKeyResult;
 
-    #[inline]
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
