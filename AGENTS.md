@@ -32,7 +32,7 @@ When trading off runtime speed against compiled binary size in `backwards-compat
   - `rolling_api`: zero-downtime rolling deploy API — `#[serialize]` pinned to non-current version, runtime `#[serializable]` (`as_version`, `try_with`, borrowed zero-clone `From<&T>`), `via = Proxy`, one-way `serialize = false` / `deserialize = false`, JSON/FlexBuffers/URL-encoded
   - `iot_telemetry`: embedded IoT protocol — external tagging (`external`), non-self-describing binary formats (`postcard`, `bitcode`), shortcut DAG hops, `try_from`, per-version `#[cold]`, `#[serializable(with = ...)]` gateway downgrade, `Migrated<T>`
   - `game_save`: RPG save-file showcase — string tags + aliases + untagged alpha fallback, 6-schema branching DAG, nested adjacent-tagged enum items + field-level versioned stats, `#[cold]`, `try_with`, cross-play `as_version`, `Migrated<T>`, optional `schemars`, JSON/RON/MessagePack/CBOR
-- `benches/serde_bench/` mirrors these six domain workloads under a single `serde_bench` Criterion binary (`app_config`, `billing_invoice`, `webhook_events`, `rolling_api`, `iot_telemetry`, `game_save`).
+- `benches/serde_bench/` mirrors these six domain workloads under a single `serde_bench` Gungraun binary (`app_config`, `billing_invoice`, `webhook_events`, `rolling_api`, `iot_telemetry`, `game_save`).
 - Whenever any new feature, macro parameter/attribute, tagging strategy, migration mode, trait/method, or Cargo feature is added to `backwards-compat`:
   - Update the most fitting domain example(s) (routing inputs and outputs through `core::hint::black_box` so release builds do not dead-code-eliminate generated code).
   - If the feature affects a runtime serialization/deserialization path, update the corresponding module in `benches/serde_bench/`.

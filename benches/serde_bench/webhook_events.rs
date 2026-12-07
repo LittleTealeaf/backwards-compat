@@ -7,46 +7,72 @@ mod model;
 
 use core::hint::black_box;
 
-use criterion::Criterion;
+use gungraun::{library_benchmark, library_benchmark_group};
 use model::{DomainEvent, EventEnvelope, sample_envelope};
 
-pub fn bench(c: &mut Criterion) {
-    let mut group = c.benchmark_group("webhook_events");
-    let envelope = sample_envelope();
+const NESTED_V1_JSON: &str = r#"{"envelope_version":1,"envelope":{"tenant":"acme-corp","body":{"event_version":1,"payload":{"UserSignedUp":"usr_123"}}}}"#;
+const VARIANT_FIELD_V1_JSON: &str = r#"{"event_version":3,"payload":{"ResourceUpdated":{"resource_id":"doc_77","actor":{"v":1,"data":{"email":"alice@example.com"}}}}}"#;
 
-    let current_json = serde_json::to_string(&envelope).expect("serialize envelope JSON");
-    let nested_v1_json = r#"{"envelope_version":1,"envelope":{"tenant":"acme-corp","body":{"event_version":1,"payload":{"UserSignedUp":"usr_123"}}}}"#;
-    let variant_field_v1_json = r#"{"event_version":3,"payload":{"ResourceUpdated":{"resource_id":"doc_77","actor":{"v":1,"data":{"email":"alice@example.com"}}}}}"#;
-
-    let mut cbor_buf = Vec::new();
-    ciborium::into_writer(&envelope, &mut cbor_buf).expect("serialize envelope CBOR");
-
-    group.bench_function("json_serialize_envelope_v2", |b| {
-        b.iter(|| serde_json::to_string(black_box(&envelope)).expect("serialize JSON"));
-    });
-    group.bench_function("json_deserialize_envelope_v2", |b| {
-        b.iter(|| {
-            serde_json::from_str::<EventEnvelope<DomainEvent>>(black_box(&current_json)).expect("decode JSON")
-        });
-    });
-    group.bench_function("json_deserialize_nested_v1_migration", |b| {
-        b.iter(|| {
-            serde_json::from_str::<EventEnvelope<DomainEvent>>(black_box(nested_v1_json))
-                .expect("decode v1 envelope")
-        });
-    });
-    group.bench_function("json_deserialize_enum_variant_field_v1", |b| {
-        b.iter(|| {
-            serde_json::from_str::<DomainEvent>(black_box(variant_field_v1_json))
-                .expect("decode variant field v1")
-        });
-    });
-    group.bench_function("cbor_deserialize_envelope_v2", |b| {
-        b.iter(|| {
-            ciborium::from_reader::<EventEnvelope<DomainEvent>, _>(black_box(cbor_buf.as_slice()))
-                .expect("decode CBOR")
-        });
-    });
-
-    group.finish();
+fn setup_envelope() -> EventEnvelope<DomainEvent> {
+    sample_envelope()
 }
+
+fn setup_current_json() -> String {
+    serde_json::to_string(&sample_envelope()).expect("serialize envelope JSON")
+}
+
+fn setup_cbor_bytes() -> Vec<u8> {
+    let mut cbor_buf = Vec::new();
+    ciborium::into_writer(&sample_envelope(), &mut cbor_buf).expect("serialize envelope CBOR");
+    cbor_buf
+}
+
+#[library_benchmark]
+#[bench::run(setup = setup_envelope)]
+fn json_serialize_envelope_v2(envelope: EventEnvelope<DomainEvent>) -> String {
+    black_box(serde_json::to_string(black_box(&envelope)).expect("serialize JSON"))
+}
+
+#[library_benchmark]
+#[bench::run(setup = setup_current_json)]
+fn json_deserialize_envelope_v2(current_json: String) -> EventEnvelope<DomainEvent> {
+    black_box(
+        serde_json::from_str::<EventEnvelope<DomainEvent>>(black_box(&current_json)).expect("decode JSON"),
+    )
+}
+
+#[library_benchmark]
+fn json_deserialize_nested_v1_migration() -> EventEnvelope<DomainEvent> {
+    black_box(
+        serde_json::from_str::<EventEnvelope<DomainEvent>>(black_box(NESTED_V1_JSON))
+            .expect("decode v1 envelope"),
+    )
+}
+
+#[library_benchmark]
+fn json_deserialize_enum_variant_field_v1() -> DomainEvent {
+    black_box(
+        serde_json::from_str::<DomainEvent>(black_box(VARIANT_FIELD_V1_JSON))
+            .expect("decode variant field v1"),
+    )
+}
+
+#[library_benchmark]
+#[bench::run(setup = setup_cbor_bytes)]
+fn cbor_deserialize_envelope_v2(cbor_buf: Vec<u8>) -> EventEnvelope<DomainEvent> {
+    black_box(
+        ciborium::from_reader::<EventEnvelope<DomainEvent>, _>(black_box(cbor_buf.as_slice()))
+            .expect("decode CBOR"),
+    )
+}
+
+library_benchmark_group!(
+    name = group,
+    benchmarks = [
+        json_serialize_envelope_v2,
+        json_deserialize_envelope_v2,
+        json_deserialize_nested_v1_migration,
+        json_deserialize_enum_variant_field_v1,
+        cbor_deserialize_envelope_v2,
+    ]
+);

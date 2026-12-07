@@ -151,31 +151,40 @@ jobs:
           toolchain: stable
           cache-key: bench
 
+      - name: Setup Gungraun & Valgrind
+        uses: gungraun/setup-gungraun@62591572561bb2f4ed2ae300b8a8bea99ea8ddaf # v1.1.3
+        with:
+          runner-version: "auto"
+
       - name: Run Benchmarks
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf target/criterion "$RUNNER_TEMP/criterion-head"
-          cargo bench --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 0.5 --sample-size 300 \
+          rm -rf target/gungraun "$RUNNER_TEMP/gungraun-head"
+          cargo bench --bench serde_bench -- --save-summary=json \
             | tee target/bench_output.txt
-          mv target/criterion "$RUNNER_TEMP/criterion-head"
+          mv target/gungraun "$RUNNER_TEMP/gungraun-head"
 
       - name: Run Base Benchmarks
         if: github.event_name == 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf target/criterion "$RUNNER_TEMP/criterion-base"
-          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
-            cargo bench --manifest-path base-repo/Cargo.toml --bench serde_bench -- --noplot --warm-up-time 0.5 --measurement-time 0.5 --sample-size 300
-          mv target/criterion "$RUNNER_TEMP/criterion-base"
+          rm -rf target/gungraun "$RUNNER_TEMP/gungraun-base"
+          if grep -q 'gungraun' base-repo/Cargo.toml; then
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+              cargo bench --manifest-path base-repo/Cargo.toml --bench serde_bench -- --save-summary=json
+            mv target/gungraun "$RUNNER_TEMP/gungraun-base"
+          else
+            echo "Base branch does not use Gungraun yet; skipping base benchmark comparison."
+          fi
 
-      - name: Restore Head Criterion Results
+      - name: Restore Head Gungraun Results
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf target/criterion
-          mv "$RUNNER_TEMP/criterion-head" target/criterion
+          rm -rf target/gungraun
+          mv "$RUNNER_TEMP/gungraun-head" target/gungraun
 
       - name: Write Benchmark Summary
         if: github.event_name != 'pull_request'
@@ -183,7 +192,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "## Criterion Benchmark Results"
+            echo "## Gungraun Benchmark Results"
             echo ""
             echo '```text'
             cat target/bench_output.txt
@@ -206,42 +215,57 @@ jobs:
           runner_temp = Path(os.environ["RUNNER_TEMP"])
           summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
 
-          def fmt_ns(ns: float) -> str:
-              abs_ns = abs(ns)
-              if abs_ns >= 1e9:
-                  return f"{ns / 1e9:.2f} s"
-              if abs_ns >= 1e6:
-                  return f"{ns / 1e6:.2f} ms"
-              if abs_ns >= 1e3:
-                  return f"{ns / 1e3:.2f} us"
-              return f"{ns:.2f} ns"
+          def fmt_int(value: int | None) -> str:
+              return "-" if value is None else f"{value:,}"
 
-          def load_estimates(root: Path) -> dict[str, tuple[float, float, float]]:
-              estimates: dict[str, tuple[float, float, float]] = {}
+          def extract_callgrind_metrics(data: dict) -> tuple[int, int | None] | None:
+              profiles = data.get("profiles") or []
+              chosen = None
+              for profile in profiles:
+                  if str(profile.get("tool", "")).lower() == "callgrind":
+                      chosen = profile
+                      break
+              if chosen is None and profiles:
+                  chosen = profiles[0]
+              if not chosen:
+                  return None
+
+              metrics = chosen.get("data", {}).get("total", {}).get("metrics", {})
+              ir_entry = metrics.get("Ir", {}).get("values", {})
+              ir_val = ir_entry.get("new")
+              if ir_val is None:
+                  return None
+
+              cycles_val = metrics.get("EstimatedCycles", {}).get("values", {}).get("new")
+              return (int(ir_val), int(cycles_val) if cycles_val is not None else None)
+
+          def load_summaries(root: Path) -> dict[str, tuple[int, int | None]]:
+              results: dict[str, tuple[int, int | None]] = {}
               if not root.is_dir():
-                  return estimates
-              for est_path in sorted(root.rglob("new/estimates.json")):
-                  if "report" in est_path.parts:
+                  return results
+              for summary_file in sorted(root.rglob("summary.json")):
+                  data = json.loads(summary_file.read_text(encoding="utf-8"))
+                  extracted = extract_callgrind_metrics(data)
+                  if extracted is None:
                       continue
-                  bench_dir = est_path.parent.parent
-                  bench_name = bench_dir.relative_to(root).as_posix()
-                  data = json.loads(est_path.read_text(encoding="utf-8"))
-                  mean_info = data["mean"]
-                  mean = float(mean_info["point_estimate"])
-                  ci = mean_info["confidence_interval"]
-                  ci_low = float(ci["lower_bound"])
-                  ci_high = float(ci["upper_bound"])
-                  estimates[bench_name] = (mean, ci_low, ci_high)
-              return estimates
+                  group = data.get("group") or ""
+                  func = data.get("function_name") or summary_file.parent.name
+                  bench_id = data.get("id")
+                  if bench_id and bench_id != "run":
+                      name = f"{group}/{func}::{bench_id}" if group else f"{func}::{bench_id}"
+                  else:
+                      name = f"{group}/{func}" if group else func
+                  results[name] = extracted
+              return results
 
-          head_root = Path("target/criterion")
-          base_root = runner_temp / "criterion-base"
+          head_root = Path("target/gungraun")
+          base_root = runner_temp / "gungraun-base"
 
           raw_output_path = Path("target/bench_output.txt")
           raw_output = raw_output_path.read_text(encoding="utf-8") if raw_output_path.exists() else ""
 
-          head_est = load_estimates(head_root)
-          base_est = load_estimates(base_root)
+          head_est = load_summaries(head_root)
+          base_est = load_summaries(base_root)
 
           rows = []
           counts = {"improved": 0, "regressed": 0, "no-change": 0, "new": 0, "removed": 0}
@@ -251,34 +275,41 @@ jobs:
               in_base = bench_name in base_est
 
               if in_head and not in_base:
-                  head_mean, _, _ = head_est[bench_name]
+                  head_ir, head_cycles = head_est[bench_name]
                   counts["new"] += 1
-                  rows.append((bench_name, "-", fmt_ns(head_mean), "-", "new"))
+                  rows.append((bench_name, "-", fmt_int(head_ir), "-", fmt_int(head_cycles), "new"))
                   continue
 
               if in_base and not in_head:
-                  base_mean, _, _ = base_est[bench_name]
+                  base_ir, _ = base_est[bench_name]
                   counts["removed"] += 1
-                  rows.append((bench_name, fmt_ns(base_mean), "-", "-", "removed"))
+                  rows.append((bench_name, fmt_int(base_ir), "-", "-", "-", "removed"))
                   continue
 
-              base_mean, base_ci_low, base_ci_high = base_est[bench_name]
-              head_mean, head_ci_low, head_ci_high = head_est[bench_name]
+              base_ir, _ = base_est[bench_name]
+              head_ir, head_cycles = head_est[bench_name]
 
-              delta_pct = ((head_mean - base_mean) / base_mean) * 100.0 if base_mean > 0.0 else 0.0
-              if delta_pct < -2.0 and head_ci_high < base_ci_low:
+              delta_pct = ((head_ir - base_ir) / base_ir) * 100.0 if base_ir > 0 else 0.0
+              if delta_pct <= -0.5:
                   status = "improved"
-              elif delta_pct > 2.0 and head_ci_low > base_ci_high:
+              elif delta_pct >= 0.5:
                   status = "regressed"
               else:
                   status = "no-change"
 
               counts[status] += 1
-              rows.append((bench_name, fmt_ns(base_mean), fmt_ns(head_mean), f"{delta_pct:+.2f}%", status))
+              rows.append((
+                  bench_name,
+                  fmt_int(base_ir),
+                  fmt_int(head_ir),
+                  f"{delta_pct:+.2f}%",
+                  fmt_int(head_cycles),
+                  status,
+              ))
 
           lines = [
               "<!-- benchmark-comparison -->",
-              "## Criterion Benchmark Comparison",
+              "## Gungraun Benchmark Comparison (Callgrind Instructions)",
               "",
               (
                   f"Base: `{base_ref}` | Total: **{len(rows)}** | "
@@ -289,21 +320,21 @@ jobs:
                   f"Removed: **{counts['removed']}**"
               ),
               "",
-              "| Benchmark | Base | PR | Delta | Status |",
-              "| :--- | ---: | ---: | ---: | :--- |",
+              "| Benchmark | Base (Ir) | PR (Ir) | Delta | Est. Cycles | Status |",
+              "| :--- | ---: | ---: | ---: | ---: | :--- |",
           ]
 
           max_comment_chars = 60000
           truncated = False
-          for name, base_s, pr_s, delta_s, status in rows:
-              row_line = f"| `{name}` | {base_s} | {pr_s} | {delta_s} | {status} |"
+          for name, base_s, pr_s, delta_s, cycles_s, status in rows:
+              row_line = f"| `{name}` | {base_s} | {pr_s} | {delta_s} | {cycles_s} | {status} |"
               if sum(len(line) + 1 for line in lines) + len(row_line) + 200 > max_comment_chars:
                   truncated = True
                   break
               lines.append(row_line)
 
           if not rows:
-              lines.append("| _(no Criterion estimates found)_ | - | - | - | - |")
+              lines.append("| _(no Gungraun summaries found)_ | - | - | - | - | - |")
 
           if truncated:
               lines.append("")
@@ -315,7 +346,7 @@ jobs:
           with summary_path.open("a", encoding="utf-8") as fh:
               fh.write(comment_md)
               if raw_output:
-                  fh.write("\n<details>\n<summary>Raw Criterion Output</summary>\n\n```text\n")
+                  fh.write("\n<details>\n<summary>Raw Gungraun Output</summary>\n\n```text\n")
                   fh.write(raw_output)
                   if not raw_output.endswith("\n"):
                       fh.write("\n")
@@ -367,12 +398,12 @@ jobs:
               }
             }
 
-      - name: Upload Criterion Results
+      - name: Upload Gungraun Results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: criterion-head
+          name: gungraun-head
           path: |
-            target/criterion
+            target/gungraun
             target/bench_output.txt
 
   coverage:
