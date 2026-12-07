@@ -52,6 +52,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run Clippy
         uses: LittleTealeaf/github-actions/cargo-clippy@350dcdcaab33a65d134413624b870867ebf13979 # v1.1.0
+        with:
+          args: --all-targets
 
   feature-matrix:
     name: Feature Matrix & no_std
