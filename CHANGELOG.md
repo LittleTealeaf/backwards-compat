@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.1](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.0...v4.6.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** update serde_json to 1.0.157 for security advisories ([#129](https://github.com/LittleTealeaf/backwards-compat/issues/129)) ([fbc8279](https://github.com/LittleTealeaf/backwards-compat/commit/fbc8279f7f6fcd4d42246bb5b276b221cb17c35d))
+
 ## [4.6.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.5.1...v4.6.0) (2026-12-07)
 
 
