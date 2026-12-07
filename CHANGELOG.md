@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.2](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.1...v4.6.2) (2026-12-07)
+
+
+### Performance Improvements
+
+* **bench:** switch benchmarks from Criterion to Gungraun ([#134](https://github.com/LittleTealeaf/backwards-compat/issues/134)) ([932a333](https://github.com/LittleTealeaf/backwards-compat/commit/932a333201cae467a26724b8e25a6aaf99def6a8))
+
 ## [4.6.1](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.0...v4.6.1) (2026-12-07)
 
 
