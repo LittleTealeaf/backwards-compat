@@ -138,7 +138,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run Gungraun Benchmarks
-        uses: LittleTealeaf/github-actions/cargo-gungraun@9b4d9f21181978fd966549b24e8bc88c4609f9dc # v1.2.0
+        uses: LittleTealeaf/github-actions/cargo-gungraun@9082b2c158664779609fdb3c389cd4df98f5eb83 # v1.2.1
         with:
           bench: serde_bench
           default-branch: master
@@ -208,7 +208,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure & Compare Binary Size
-        uses: LittleTealeaf/github-actions/cargo-binary-size@9b4d9f21181978fd966549b24e8bc88c4609f9dc # v1.2.0
+        uses: LittleTealeaf/github-actions/cargo-binary-size@9082b2c158664779609fdb3c389cd4df98f5eb83 # v1.2.1
         with:
           cargo-args: --release --examples --all-features
           target-label: linux-x86_64
