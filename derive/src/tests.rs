@@ -208,7 +208,8 @@ fn test_build_enum_shadow_wire_mixed_variants_generics_and_cfg() {
             derive_json_schema: false,
             internal_tag: None,
         },
-    );
+    )
+    .unwrap();
     assert!(!built.is_unit_struct);
 
     let shadow_str = built.shadow_tokens.to_string();
@@ -254,7 +255,8 @@ fn test_build_enum_shadow_wire_all_unit_no_wire_lifetime() {
             derive_json_schema: false,
             internal_tag: None,
         },
-    );
+    )
+    .unwrap();
     assert!(!built.is_unit_struct);
 
     let shadow_str = built.shadow_tokens.to_string();
@@ -283,7 +285,8 @@ fn test_build_enum_shadow_wire_empty_enum() {
             derive_json_schema: false,
             internal_tag: None,
         },
-    );
+    )
+    .unwrap();
     assert!(!built.is_unit_struct);
 
     let shadow_str = built.shadow_tokens.to_string();
@@ -885,7 +888,7 @@ fn test_build_struct_shadow_wire_conditional_emission() {
         ),
         (&unit, &[][..], None),
     ] {
-        let built = build_struct_shadow_wire(item, specs, de_only);
+        let built = build_struct_shadow_wire(item, specs, de_only).unwrap();
         let shadow_str = built.shadow_tokens.to_string();
         let name = item.ident.to_string();
 
@@ -926,7 +929,7 @@ fn test_build_struct_shadow_wire_conditional_emission() {
         ),
         (&unit, &[][..], None),
     ] {
-        let built = build_struct_shadow_wire(item, specs, ser_only);
+        let built = build_struct_shadow_wire(item, specs, ser_only).unwrap();
         let shadow_str = built.shadow_tokens.to_string();
         let name = item.ident.to_string();
 
@@ -986,7 +989,7 @@ fn test_build_enum_shadow_wire_conditional_emission() {
         (&all_unit, &[][..], false),
         (&empty, &[][..], false),
     ] {
-        let built = build_enum_shadow_wire(item, specs, de_only);
+        let built = build_enum_shadow_wire(item, specs, de_only).unwrap();
         let shadow_str = built.shadow_tokens.to_string();
         let name = item.ident.to_string();
 
@@ -1020,7 +1023,7 @@ fn test_build_enum_shadow_wire_conditional_emission() {
         (&all_unit, &[][..], false),
         (&empty, &[][..], false),
     ] {
-        let built = build_enum_shadow_wire(item, specs, ser_only);
+        let built = build_enum_shadow_wire(item, specs, ser_only).unwrap();
         let shadow_str = built.shadow_tokens.to_string();
         let name = item.ident.to_string();
 
@@ -1062,7 +1065,7 @@ fn test_shadow_wire_deserialize_false_with_json_schema() {
         }
     };
     let struct_specs = field::extract_struct_field_compat(&item_struct).unwrap();
-    let built_struct = build_struct_shadow_wire(&item_struct, &struct_specs, opts);
+    let built_struct = build_struct_shadow_wire(&item_struct, &struct_specs, opts).unwrap();
     let s = built_struct.shadow_tokens.to_string();
 
     assert!(s.contains("struct __SchemaStructShadowWire"));
@@ -1084,7 +1087,7 @@ fn test_shadow_wire_deserialize_false_with_json_schema() {
         }
     };
     let enum_specs = field::extract_enum_field_compat(&item_enum).unwrap();
-    let built_enum = build_enum_shadow_wire(&item_enum, &enum_specs, opts);
+    let built_enum = build_enum_shadow_wire(&item_enum, &enum_specs, opts).unwrap();
     let e = built_enum.shadow_tokens.to_string();
 
     assert!(e.contains("enum __SchemaEnumShadowWire"));
@@ -1568,4 +1571,107 @@ fn test_via_generate_try_from_and_try_into_fn_paths() {
     );
     assert!(rendered.contains("(my_mod :: encode) (self) . map_err (:: serde :: ser :: Error :: custom) ?"));
     syn::parse2::<syn::File>(ts).unwrap();
+}
+
+#[test]
+fn test_serde_attr_compile_errors() {
+    // 1. #[serde(remote = "...")] on struct
+    let remote_struct = backwards_compat_impl(
+        quote::quote!(versions(1: Self)),
+        quote::quote! {
+            #[serde(remote = "OtherStruct")]
+            struct S {
+                a: u32,
+            }
+        },
+    )
+    .to_string();
+    assert!(
+        remote_struct.contains("compile_error !"),
+        "remote on struct should emit compile_error: {remote_struct}"
+    );
+    assert!(
+        remote_struct.contains("via = ProxyType"),
+        "remote on struct should suggest via = ProxyType: {remote_struct}"
+    );
+
+    // 2. #[serde(remote = "...")] on enum
+    let remote_enum = backwards_compat_impl(
+        quote::quote!(versions(1: Self)),
+        quote::quote! {
+            #[serde(remote = "OtherEnum")]
+            enum E {
+                A,
+            }
+        },
+    )
+    .to_string();
+    assert!(
+        remote_enum.contains("compile_error !"),
+        "remote on enum should emit compile_error: {remote_enum}"
+    );
+    assert!(
+        remote_enum.contains("via = ProxyType"),
+        "remote on enum should suggest via = ProxyType: {remote_enum}"
+    );
+
+    // 3. #[serde(getter = "...")] on field
+    let getter_field = backwards_compat_impl(
+        quote::quote!(versions(1: Self)),
+        quote::quote! {
+            struct S {
+                #[serde(getter = "S::a")]
+                a: u32,
+            }
+        },
+    )
+    .to_string();
+    assert!(
+        getter_field.contains("compile_error !"),
+        "getter on field should emit compile_error: {getter_field}"
+    );
+    assert!(
+        getter_field.contains("via = ProxyType"),
+        "getter on field should suggest via = ProxyType: {getter_field}"
+    );
+
+    // 4. Container #[serde(tag = "version")] colliding with #[backwards_compat(tag = "version")] on struct
+    let struct_tag_collision = backwards_compat_impl(
+        quote::quote!(tag = "version", versions(1: Self)),
+        quote::quote! {
+            #[serde(tag = "version")]
+            struct S {
+                a: u32,
+            }
+        },
+    )
+    .to_string();
+    assert!(
+        struct_tag_collision.contains("compile_error !"),
+        "colliding struct #[serde(tag)] should emit compile_error: {struct_tag_collision}"
+    );
+    assert!(
+        struct_tag_collision.contains("collides"),
+        "colliding struct #[serde(tag)] should mention collision: {struct_tag_collision}"
+    );
+
+    // 5. Container #[serde(tag = "version")] colliding with #[backwards_compat(tag = "version")] on enum
+    let enum_tag_collision = backwards_compat_impl(
+        quote::quote!(tag = "version", versions(1: Self)),
+        quote::quote! {
+            #[serde(tag = "version")]
+            enum E {
+                A { x: u32 },
+            }
+        },
+    )
+    .to_string();
+    assert!(
+        enum_tag_collision.contains("compile_error !"),
+        "colliding enum #[serde(tag)] should emit compile_error: {enum_tag_collision}"
+    );
+    assert!(
+        enum_tag_collision.contains("collides"),
+        "colliding enum #[serde(tag)] should mention collision: {enum_tag_collision}"
+    );
 }
