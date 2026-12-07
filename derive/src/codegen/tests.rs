@@ -1363,11 +1363,10 @@ fn test_merged_tagged_arms_internal_int_and_str() {
             3: ModelV3,
         ]
     });
-    let int_plan = resolve_dag(&int_input).unwrap();
+    let int_dag = resolve_dag(&int_input).unwrap();
 
     // track_migrated = false
-    let int_plain =
-        generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, false).unwrap();
+    let int_plain = generate_deserialize_core(&int_input, &int_dag, SelfWireMode::Disallowed, false).unwrap();
     let int_plain_str = int_plain.base_body.to_string();
     assert!(int_plain_str.contains("1u64 | 10u64 | 20u64 =>"));
     assert_eq!(
@@ -1381,7 +1380,7 @@ fn test_merged_tagged_arms_internal_int_and_str() {
     assert!(!int_plain_str.contains("Migrated"));
 
     // track_migrated = true
-    let int_mig = generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, true).unwrap();
+    let int_mig = generate_deserialize_core(&int_input, &int_dag, SelfWireMode::Disallowed, true).unwrap();
     let int_mig_str = int_mig.base_body.to_string();
     assert!(int_mig_str.contains("1u64 | 10u64 | 20u64 =>"));
     assert_eq!(
@@ -1415,11 +1414,10 @@ fn test_merged_tagged_arms_internal_int_and_str() {
             "v3": ModelV3,
         ]
     });
-    let str_plan = resolve_dag(&str_input).unwrap();
+    let str_dag = resolve_dag(&str_input).unwrap();
 
     // track_migrated = false
-    let str_plain =
-        generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, false).unwrap();
+    let str_plain = generate_deserialize_core(&str_input, &str_dag, SelfWireMode::Disallowed, false).unwrap();
     let str_plain_str = str_plain.base_body.to_string();
     assert!(str_plain_str.contains("\"v1\" | \"1.0\" | \"1.1\" =>"));
     assert_eq!(
@@ -1436,7 +1434,7 @@ fn test_merged_tagged_arms_internal_int_and_str() {
     assert!(!str_plain_str.contains("__source_version"));
 
     // track_migrated = true
-    let str_mig = generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, true).unwrap();
+    let str_mig = generate_deserialize_core(&str_input, &str_dag, SelfWireMode::Disallowed, true).unwrap();
     let str_mig_str = str_mig.base_body.to_string();
     assert!(str_mig_str.contains(
         "let __source_version : & 'static str = match __tag { \"v1\" => \"v1\" , \"1.0\" => \"1.0\" , _ => \"1.1\" , } ;"
@@ -1477,10 +1475,9 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
             3: ModelV3,
         ]
     });
-    let int_plan = resolve_dag(&int_input).unwrap();
+    let int_dag = resolve_dag(&int_input).unwrap();
 
-    let int_plain =
-        generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, false).unwrap();
+    let int_plain = generate_deserialize_core(&int_input, &int_dag, SelfWireMode::Disallowed, false).unwrap();
     let int_plain_str = int_plain.base_body.to_string();
     // Merged across dispatch_tagged, dispatch_adjacent_streaming, and visit_seq
     assert_eq!(int_plain_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
@@ -1504,7 +1501,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     );
     assert!(!int_plain_str.contains("Migrated"));
 
-    let int_mig = generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, true).unwrap();
+    let int_mig = generate_deserialize_core(&int_input, &int_dag, SelfWireMode::Disallowed, true).unwrap();
     let int_mig_str = int_mig.base_body.to_string();
     assert_eq!(int_mig_str.matches("1u64 | 10u64 | 20u64 =>").count(), 3);
     assert_eq!(
@@ -1539,10 +1536,9 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
             "v3": ModelV3,
         ]
     });
-    let str_plan = resolve_dag(&str_input).unwrap();
+    let str_dag = resolve_dag(&str_input).unwrap();
 
-    let str_plain =
-        generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, false).unwrap();
+    let str_plain = generate_deserialize_core(&str_input, &str_dag, SelfWireMode::Disallowed, false).unwrap();
     let str_plain_str = str_plain.base_body.to_string();
     assert_eq!(str_plain_str.matches("\"v1\" | \"1.0\" | \"1.1\" =>").count(), 3);
     assert_eq!(
@@ -1559,7 +1555,7 @@ fn test_merged_tagged_arms_adjacent_map_and_seq_int_and_str() {
     );
     assert!(!str_plain_str.contains("__source_version"));
 
-    let str_mig = generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, true).unwrap();
+    let str_mig = generate_deserialize_core(&str_input, &str_dag, SelfWireMode::Disallowed, true).unwrap();
     let str_mig_str = str_mig.base_body.to_string();
     assert_eq!(
         str_mig_str
@@ -1598,10 +1594,9 @@ fn test_merged_tagged_arms_external_int_and_str() {
             3: ModelV3,
         ]
     });
-    let int_plan = resolve_dag(&int_input).unwrap();
+    let int_dag = resolve_dag(&int_input).unwrap();
 
-    let int_plain =
-        generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, false).unwrap();
+    let int_plain = generate_deserialize_core(&int_input, &int_dag, SelfWireMode::Disallowed, false).unwrap();
     let int_plain_str = int_plain.base_body.to_string();
     // Preserves __BcExtField variants, __VARIANTS (canonical only), idx_stmts, u64 & str arms
     assert!(
@@ -1637,7 +1632,7 @@ fn test_merged_tagged_arms_external_int_and_str() {
     );
     assert!(!int_plain_str.contains("Migrated"));
 
-    let int_mig = generate_deserialize_core(&int_input, &int_plan, SelfWireMode::Disallowed, true).unwrap();
+    let int_mig = generate_deserialize_core(&int_input, &int_dag, SelfWireMode::Disallowed, true).unwrap();
     let int_mig_str = int_mig.base_body.to_string();
     assert!(int_mig_str.contains(
         "let __source_version = match __field { __BcExtField :: __Arm_0 => 1u64 , __BcExtField :: __Arm_1 => 10u64 , _ => 20u64 , } ;"
@@ -1674,9 +1669,9 @@ fn test_merged_tagged_arms_external_int_and_str() {
             "v3": ModelV3,
         ]
     });
-    let str_plan = resolve_dag(&str_input).unwrap();
+    let str_dag = resolve_dag(&str_input).unwrap();
 
-    let str_mig = generate_deserialize_core(&str_input, &str_plan, SelfWireMode::Disallowed, true).unwrap();
+    let str_mig = generate_deserialize_core(&str_input, &str_dag, SelfWireMode::Disallowed, true).unwrap();
     let str_mig_str = str_mig.base_body.to_string();
     assert!(
         str_mig_str

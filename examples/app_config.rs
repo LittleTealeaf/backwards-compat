@@ -17,6 +17,8 @@
 //! - Multi-untagged (`_`) fallback probing in declaration order
 //! - Sequential infallible `From` migration chain
 //! - Per-version `#[cold]` outlining on ancient schemas to keep the v4 hot path compact
+//! - First-class Serde attributes: container `#[serde(default)]`, field `#[serde(alias = ...)]`,
+//!   and `#[serde(skip_serializing_if = ...)]` (both std methods and generic predicates)
 //! - `Migrated<AppConfig>` to detect whether a user's config file was upgraded on load
 //! - `BackwardsCompat` metadata constants (`CURRENT_VERSION`, `SUPPORTED_VERSIONS`, `TAGGING`, etc.)
 //! - Optional `schemars::JsonSchema` generation (`cargo run --example app_config --features schemars`)
@@ -91,14 +93,31 @@ pub struct EditorSettings {
     format_on_save: bool,
 }
 
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            theme: "solarized-dark".to_owned(),
+            tab_size: 4,
+            soft_wrap: true,
+            format_on_save: true,
+        }
+    }
+}
+
 /// Release channel enum introduced in v4.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
+    #[default]
     Stable,
     Beta,
     Nightly,
+}
+
+/// Generic `skip_serializing_if` predicate that omits fields equal to their `Default` value.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// Current (v4) application configuration.
@@ -118,12 +137,28 @@ pub enum UpdateChannel {
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(default)]
 pub struct AppConfig {
+    #[serde(alias = "work_dir")]
     workspace_dir: String,
     editor: EditorSettings,
+    #[serde(skip_serializing_if = "is_default")]
     telemetry: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     plugins: Vec<String>,
     channel: UpdateChannel,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            workspace_dir: ".".to_owned(),
+            editor: EditorSettings::default(),
+            telemetry: false,
+            plugins: Vec::new(),
+            channel: UpdateChannel::Stable,
+        }
+    }
 }
 
 // Rust's `From` trait defines infallible type conversions, chained automatically by the macro.
@@ -337,7 +372,55 @@ fn main() {
         serde_yaml_ng::from_str(black_box(&encoded_yaml)).expect("deserialize v4 YAML");
     assert_eq!(decoded_yaml, current, "YAML round-trip must preserve all fields");
 
-    // 5. Optional JSON Schema generation when compiled with `--features schemars`.
+    // 5. Partial hand-edited v4 config exercising `#[serde(default)]`, `#[serde(alias = ...)]`,
+    //    and `#[serde(skip_serializing_if = ...)]` across JSON, TOML, and YAML.
+    let partial_v4_json = r#"{"schema_version":4,"work_dir":"/home/dev/minimal"}"#;
+    let partial_cfg: AppConfig =
+        serde_json::from_str(black_box(partial_v4_json)).expect("decode partial v4 config");
+    assert_eq!(
+        partial_cfg.workspace_dir, "/home/dev/minimal",
+        "alias work_dir must populate workspace_dir"
+    );
+    assert_eq!(
+        partial_cfg.editor,
+        EditorSettings::default(),
+        "omitted editor settings must use Default"
+    );
+    assert!(!partial_cfg.telemetry, "omitted telemetry must default to false");
+    assert!(
+        partial_cfg.plugins.is_empty(),
+        "omitted plugins must default to empty"
+    );
+    assert_eq!(
+        partial_cfg.channel,
+        UpdateChannel::Stable,
+        "omitted channel must default to Stable"
+    );
+
+    let compact_json = serde_json::to_string(black_box(&partial_cfg)).expect("serialize compact v4 JSON");
+    assert!(
+        !compact_json.contains("\"telemetry\"") && !compact_json.contains("\"plugins\""),
+        "default-valued telemetry and empty plugins must be omitted from serialized JSON: {compact_json}"
+    );
+    assert_eq!(
+        serde_json::from_str::<AppConfig>(black_box(&compact_json)).expect("round-trip compact JSON"),
+        partial_cfg,
+        "compact v4 JSON must round-trip cleanly"
+    );
+    let compact_toml = toml::to_string(black_box(&partial_cfg)).expect("serialize compact v4 TOML");
+    assert_eq!(
+        toml::from_str::<AppConfig>(black_box(&compact_toml)).expect("round-trip compact TOML"),
+        partial_cfg,
+        "compact v4 TOML must round-trip cleanly"
+    );
+    let compact_yaml = serde_yaml_ng::to_string(black_box(&partial_cfg)).expect("serialize compact v4 YAML");
+    assert_eq!(
+        serde_yaml_ng::from_str::<AppConfig>(black_box(&compact_yaml)).expect("round-trip compact YAML"),
+        partial_cfg,
+        "compact v4 YAML must round-trip cleanly"
+    );
+
+    // 6. Optional JSON Schema generation when compiled with `--features schemars`.
     #[cfg(feature = "schemars")]
     {
         let schema = black_box(schemars::schema_for!(AppConfig));

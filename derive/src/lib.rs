@@ -4,6 +4,7 @@ mod codegen;
 mod dag;
 mod field;
 mod parse;
+mod serde_attr;
 mod shadow;
 mod via;
 
@@ -103,6 +104,7 @@ pub(crate) fn field_has_schemars_with(attrs: &[syn::Attribute]) -> bool {
     false
 }
 
+#[cfg(test)]
 pub(crate) fn is_forwarded_attr(attr: &syn::Attribute) -> bool {
     #[cfg(feature = "schemars")]
     const FORWARDED_ATTRS: &[&str] = &[
@@ -594,7 +596,24 @@ fn generate_enum_rename_anchor(
     }
 }
 
+fn check_container_serde_tag_collision(attrs: &[syn::Attribute], tag_field: &str) -> syn::Result<()> {
+    let info = serde_attr::extract_container_serde_info(attrs)?;
+    if let Some((ref serde_tag, span)) = info.tag_field
+        && serde_tag == tag_field
+    {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "`#[serde(tag = \"{serde_tag}\")]` collides with the `#[backwards_compat]` version tag field `{tag_field}`; change one of the tag names or use adjacent tagging `content = ...`"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn check_tag_field_collision(item_struct: &syn::ItemStruct, tag_field: &str) -> syn::Result<()> {
+    check_container_serde_tag_collision(&item_struct.attrs, tag_field)?;
+
     let syn::Fields::Named(ref named) = item_struct.fields else {
         return Ok(());
     };
@@ -920,13 +939,47 @@ fn backwards_compat_impl(
         || dag_plan.serialize_target_is_wire
         || input.versions.iter().any(|v| v.ty == input.target_ty);
 
-    if needs_shadow_wire
-        && !input.external
-        && input.content_field.is_none()
-        && let PreparedShadowSource::Struct(ref orig_struct) = shadow_source
-        && let Err(err) = check_tag_field_collision(orig_struct, &input.tag_field)
-    {
-        return err.to_compile_error();
+    if needs_shadow_wire {
+        let validation_result = match &shadow_source {
+            PreparedShadowSource::Struct(orig_struct) => {
+                serde_attr::validate_serde_attrs(&orig_struct.attrs, serde_attr::AttrLevel::ContainerStruct)
+                    .and_then(|()| {
+                        for field in &orig_struct.fields {
+                            serde_attr::validate_serde_attrs(&field.attrs, serde_attr::AttrLevel::Field)?;
+                        }
+                        Ok(())
+                    })
+            }
+            PreparedShadowSource::Enum(orig_enum) => {
+                serde_attr::validate_serde_attrs(&orig_enum.attrs, serde_attr::AttrLevel::ContainerEnum)
+                    .and_then(|()| {
+                        for variant in &orig_enum.variants {
+                            serde_attr::validate_serde_attrs(&variant.attrs, serde_attr::AttrLevel::Variant)?;
+                            for field in &variant.fields {
+                                serde_attr::validate_serde_attrs(&field.attrs, serde_attr::AttrLevel::Field)?;
+                            }
+                        }
+                        Ok(())
+                    })
+            }
+        };
+        if let Err(err) = validation_result {
+            return err.to_compile_error();
+        }
+    }
+
+    if needs_shadow_wire && !input.external && input.content_field.is_none() {
+        let collision_result = match &shadow_source {
+            PreparedShadowSource::Struct(orig_struct) => {
+                check_tag_field_collision(orig_struct, &input.tag_field)
+            }
+            PreparedShadowSource::Enum(orig_enum) => {
+                check_container_serde_tag_collision(&orig_enum.attrs, &input.tag_field)
+            }
+        };
+        if let Err(err) = collision_result {
+            return err.to_compile_error();
+        }
     }
 
     if needs_shadow_wire {
@@ -945,11 +998,17 @@ fn backwards_compat_impl(
         let built = match shadow_source {
             PreparedShadowSource::Struct(item_struct) => {
                 let shadow_struct = respan_to_call_site(&item_struct);
-                shadow::build_struct_shadow_wire(&shadow_struct, &field_specs, shadow_opts)
+                match shadow::build_struct_shadow_wire(&shadow_struct, &field_specs, shadow_opts) {
+                    Ok(b) => b,
+                    Err(err) => return err.to_compile_error(),
+                }
             }
             PreparedShadowSource::Enum(item_enum) => {
                 let shadow_enum = respan_to_call_site(&item_enum);
-                shadow::build_enum_shadow_wire(&shadow_enum, &field_specs, shadow_opts)
+                match shadow::build_enum_shadow_wire(&shadow_enum, &field_specs, shadow_opts) {
+                    Ok(b) => b,
+                    Err(err) => return err.to_compile_error(),
+                }
             }
         };
         let shadow_info = codegen::ShadowWireInfo {

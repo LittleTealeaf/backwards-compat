@@ -16,6 +16,7 @@ pub fn bench(c: &mut Criterion) {
 
     let v4_tag_first = serde_json::to_string(&cfg).expect("serialize v4 JSON");
     let v4_tag_last = r#"{"workspace_dir":"/home/dev/project","editor":{"theme":"catppuccin","tab_size":2,"soft_wrap":false,"format_on_save":true},"telemetry":false,"plugins":["lsp","git","fmt"],"channel":"stable","schema_version":4}"#;
+    let v4_partial_defaults = r#"{"schema_version":4,"work_dir":"/home/dev/project"}"#;
     let v1_json = r#"{"schema_version":1,"workspace_dir":"/home/dev/project","theme":"gruvbox","tab_size":4,"telemetry":true}"#;
     let untagged_minimal = r#"{"workspace_dir":"/home/dev/project"}"#;
     let v4_toml = toml::to_string(&cfg).expect("serialize v4 TOML");
@@ -28,6 +29,12 @@ pub fn bench(c: &mut Criterion) {
     });
     group.bench_function("json_deserialize_v4_tag_last", |b| {
         b.iter(|| serde_json::from_str::<AppConfig>(black_box(v4_tag_last)).expect("decode v4"));
+    });
+    group.bench_function("json_deserialize_v4_partial_defaults", |b| {
+        b.iter(|| {
+            serde_json::from_str::<AppConfig>(black_box(v4_partial_defaults))
+                .expect("decode partial v4 with defaults and alias")
+        });
     });
     group.bench_function("json_deserialize_v1_cold_chain", |b| {
         b.iter(|| serde_json::from_str::<AppConfig>(black_box(v1_json)).expect("decode v1"));
