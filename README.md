@@ -1,6 +1,5 @@
 # backwards-compat 
 
-[![Crates.io](https://img.shields.io/crates/v/backwards-compat.svg)](https://crates.io/crates/backwards-compat)
 [![Documentation](https://img.shields.io/badge/docs-github_pages-blue.svg)](https://littletealeaf.github.io/backwards-compat/backwards_compat/)
 [![CI](https://github.com/LittleTealeaf/backwards-compat/actions/workflows/ci.yml/badge.svg)](https://github.com/LittleTealeaf/backwards-compat/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
