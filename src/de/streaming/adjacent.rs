@@ -48,6 +48,7 @@ where
 pub struct OptionForwardingDeserializer<D>(pub D);
 
 impl<D> OptionForwardingDeserializer<D> {
+    /// Wraps an inner [`Deserializer`] with option and newtype forwarding.
     #[inline]
     #[must_use]
     pub const fn new(inner: D) -> Self {

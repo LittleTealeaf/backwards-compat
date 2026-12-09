@@ -13,31 +13,33 @@ mod ser;
 /// Describes the wire-level tagging representation used by a [`BackwardsCompat`] type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tagging {
-    /// Internally tagged: version tag is merged alongside payload fields.
+    /// Internally tagged: the version tag field is merged alongside payload fields.
     Internal {
         /// The serialized field name used for the version tag.
         tag: &'static str,
     },
-    /// Adjacently tagged: version tag and payload are sibling fields.
+    /// Adjacently tagged: the version tag and payload are sibling fields.
     Adjacent {
         /// The serialized field name used for the version tag.
         tag: &'static str,
         /// The serialized field name used for the content payload.
         content: &'static str,
     },
-    /// Externally tagged: version tag wraps the payload as a newtype enum variant.
+    /// Externally tagged: the version tag wraps the payload as a newtype enum variant.
     External,
 }
 
-/// Metadata trait implemented for domain models annotated with `#[backwards_compat(...)]`.
+/// Metadata trait automatically implemented for domain models annotated with
+/// [`#[backwards_compat]`](macro@backwards_compat).
 pub trait BackwardsCompat: Sized {
     /// The type representing version identifiers (`u64` or `&'static str`).
     type Version: Copy + Eq + core::fmt::Debug + core::fmt::Display + 'static;
 
-    /// The current active schema version.
+    /// The current active schema version (`#[current]`, or the last primary entry).
     const CURRENT_VERSION: Self::Version;
 
-    /// The schema version emitted when serializing this type.
+    /// The default schema version emitted when serializing this type (`#[serialize]`,
+    /// defaulting to [`Self::CURRENT_VERSION`]).
     const SERIALIZE_VERSION: Self::Version;
 
     /// All supported schema versions compiled into this binary.
@@ -46,36 +48,51 @@ pub trait BackwardsCompat: Sized {
     /// Whether unversioned (`_`) payloads without a version tag field are accepted.
     const ACCEPTS_UNTAGGED: bool = false;
 
-    /// The wire-level tagging strategy used by this type.
+    /// The wire-level [`Tagging`] strategy used by this type.
     const TAGGING: Tagging = Tagging::Internal { tag: "version" };
 }
 
-/// Extension of [`BackwardsCompat`] supporting deserialization with source-version tracking.
+/// Extension of [`BackwardsCompat`] supporting deserialization with source-version tracking via
+/// [`Migrated<Self>`](Migrated).
 pub trait BackwardsCompatDeserialize<'de>: BackwardsCompat {
     /// Deserializes `Self` while recording the source schema version the payload was decoded from.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `D::Error` if the input payload fails deserialization, specifies an unknown or
+    /// disabled version tag, fails any untagged fallback variant, or fails a fallible migration
+    /// step (`#[migrate(try_from)]` / `#[migrate(try_with = ...)]`).
     fn deserialize_migrated<D>(deserializer: D) -> Result<Migrated<Self>, D::Error>
     where
         D: serde::Deserializer<'de>;
 }
 
 /// Extension of [`BackwardsCompat`] supporting runtime selection of the output schema version.
+///
+/// Generated when versions are annotated with `#[serializable]` or `#[serialize]`.
 pub trait BackwardsCompatSerialize: BackwardsCompat {
     /// All schema versions that this type can serialize to at runtime.
     const SERIALIZABLE_VERSIONS: &'static [Self::Version];
 
     /// Serializes `self` using the schema and wire format of `version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `S::Error` if `version` is not in [`Self::SERIALIZABLE_VERSIONS`], if a fallible
+    /// downgrade conversion (`try_into` / `try_with`) fails, or if the underlying serializer errors.
     fn serialize_as_version<S>(&self, version: Self::Version, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer;
 
-    /// Returns a `serde::Serialize` adapter that serializes `self` as `version`.
+    /// Returns a [`SerializeAsVersion`] adapter that serializes `self` as `version`.
     #[inline]
     fn as_version(&self, version: Self::Version) -> SerializeAsVersion<'_, Self> {
         SerializeAsVersion { value: self, version }
     }
 }
 
-/// Wrapper that serializes a [`BackwardsCompatSerialize`] value using a chosen runtime schema version.
+/// `serde::Serialize` adapter that serializes a [`BackwardsCompatSerialize`] value using a chosen
+/// runtime schema version.
 #[derive(Debug, Clone, Copy)]
 pub struct SerializeAsVersion<'a, T: BackwardsCompat> {
     /// Reference to the domain value being serialized.
@@ -94,7 +111,8 @@ impl<T: BackwardsCompatSerialize> serde::Serialize for SerializeAsVersion<'_, T>
     }
 }
 
-/// Wrapper returned when deserializing a [`BackwardsCompat`] type together with its source version.
+/// Wrapper returned by [`BackwardsCompatDeserialize::deserialize_migrated`] (or directly via
+/// `serde::Deserialize`) containing the decoded value and the source schema version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Migrated<T: BackwardsCompat> {
     /// The deserialized (and possibly upgraded) domain value.

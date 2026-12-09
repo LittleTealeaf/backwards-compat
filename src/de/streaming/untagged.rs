@@ -9,14 +9,18 @@ use serde::de::{self, Deserialize, Deserializer, EnumAccess, MapAccess, SeqAcces
 /// Dispatch target for [`UntaggedSingleVisitor`], used when a model has a single
 /// unconditional unversioned (`_`) fallback variant.
 pub trait UntaggedSingleDispatch<'de>: Sized {
+    /// Final domain output type produced upon successful deserialization.
     type Value;
 
+    /// Formats a human-readable description of the expected input value.
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result;
 
+    /// Streams map entries directly into the matched or fallback deserialization path.
     fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>;
 
+    /// Dispatches a non-map `Deserializer` directly into the unversioned target type.
     fn dispatch_de<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>;
@@ -248,14 +252,18 @@ where
 /// Non-generic over the deserializer error type so multi-arm untagged replay is
 /// monomorphized once per model rather than once per `(model × format)`.
 pub trait UntaggedMultiDispatch<'de>: Sized {
+    /// Final domain output type produced upon successful deserialization.
     type Value;
 
+    /// Formats a human-readable description of the expected input value.
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result;
 
+    /// Streams map entries directly into the matched or buffered fallback path.
     fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>;
 
+    /// Replays a buffered non-map [`Content`] value across unversioned fallback variants.
     fn dispatch_content(self, content: Content<'de>) -> Result<Self::Value, de::value::Error>;
 }
 

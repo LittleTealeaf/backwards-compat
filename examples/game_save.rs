@@ -2,7 +2,7 @@
 //! downgrade, `Migrated<T>`, `schemars`, and multi-format persistence.
 //!
 //! # Scenario
-//! An RPG has shipped 5 major save-file schemas over a decade, including an unversioned alpha
+//! An RPG has shipped 6 save-file schemas over a decade, starting from an unversioned alpha
 //! prototype and two diverging early-edition branches that converged in v2.0:
 //! ```text
 //!   _ (AlphaSave) --------------------[From]-----------> "2.0" (SaveV2)
@@ -12,14 +12,14 @@
 //!   "3.0" (SaveV3) -------------------[try_with = ...]---> "4.0" (SaveFile, current)
 //!   "4.0" (SaveFile) ----[serializable(with = ...)]----> "3.0" (cross-play console export)
 //! ```
-//! Inside `SaveFile`, each `Item` in the player's inventory is itself an adjacent-tagged
-//! versioned `enum`, and `Stats` uses field-level versioning — demonstrating how multiple
+//! Inside `SaveFile`, each `InventoryItem` in the player's inventory is itself an adjacent-tagged
+//! versioned `enum`, and `HeroStats` uses field-level versioning — demonstrating how multiple
 //! independently versioned schemas compose naturally in a real application.
 //!
 //! # Features Demonstrated
 //! - Internal string tagging (`tag = "save_format"`) with aliases (`"1.0" | "classic"`)
 //! - Untagged (`_`) alpha prototype fallback
-//! - Branching & merging 5-version DAG with `From`, `with`, and fallible `try_with`
+//! - Branching & merging 6-schema DAG with `From`, `with`, and fallible `try_with`
 //! - Per-version `#[cold]` outlining on pre-2.0 save formats
 //! - Nested adjacent-tagged versioned `enum` (`InventoryItem`) + field-level versioned `HeroStats`
 //! - Runtime `#[serializable(with = ...)]` downgrade to `"3.0"` for cross-play compatibility

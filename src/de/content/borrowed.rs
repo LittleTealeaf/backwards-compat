@@ -6,6 +6,7 @@ use serde::de::{
     SeqAccess, Unexpected, VariantAccess, Visitor,
 };
 
+/// Zero-clone `serde::Deserializer` that replays a borrowed [`Content`] buffer.
 pub struct ContentRefDeserializer<'a, 'de, E> {
     content: &'a Content<'de>,
     err: PhantomData<E>,
@@ -15,6 +16,7 @@ impl<'a, 'de, E> ContentRefDeserializer<'a, 'de, E>
 where
     E: de::Error,
 {
+    /// Creates a [`ContentRefDeserializer`] borrowing `content`.
     #[must_use]
     pub const fn new(content: &'a Content<'de>) -> Self {
         Self {
