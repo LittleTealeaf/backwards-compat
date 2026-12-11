@@ -1,3 +1,8 @@
+//! Procedural macro implementation crate for [`backwards-compat`](https://docs.rs/backwards-compat).
+//!
+//! Depend on the `backwards-compat` crate directly rather than this crate; `backwards-compat`
+//! re-exports [`macro@backwards_compat`] alongside the runtime traits and helpers.
+
 use proc_macro::TokenStream;
 
 mod codegen;
@@ -192,17 +197,29 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 /// redirection via `via = ProxyType`, or bare `#[backwards_compat]` to enable field-level versioning
 /// on an unversioned container), as well as to individual struct or enum fields. It automatically
 /// generates `serde::Serialize`, `serde::Deserialize`, `backwards_compat::BackwardsCompat`,
-/// `backwards_compat::BackwardsCompatDeserialize`, streaming-first deserializers, zero-allocation
-/// wire representations, and always-inlined migration chains from historical versions.
+/// `backwards_compat::BackwardsCompatDeserialize`, and optionally `backwards_compat::BackwardsCompatSerialize`
+/// and `schemars::JsonSchema` with streaming-first deserializers, zero-clone wire serialization,
+/// and always-inlined migration chains from historical versions.
 ///
 /// # Macro Parameters Reference
 ///
 /// - **`tag = "..."` / `tag("...")`** *(default: `"version"`)*:
 ///   The serialized field name used to store the version identifier (native integer or string).
+///   Mutually exclusive with `external`.
 /// - **`content = "..."` / `content("...")`** *(default: none at type level; `"data"` on fields)*:
 ///   Configures adjacent tagging (`{"tag": ..., "content": ...}`).
 ///   Essential for tuple structs, scalar types, newtypes, and enums that cannot be flattened into a map.
 ///   Field-level `#[backwards_compat(...)]` automatically defaults to `content = "data"`.
+///   Mutually exclusive with `external`.
+/// - **`external`** *(optional flag)*:
+///   Uses externally tagged enum-variant representation (`{"1": ...}` in JSON, or compact variant
+///   indices in non-self-describing binary formats such as `postcard`, `bitcode`, and positional
+///   `rmp-serde`). Mutually exclusive with `tag = ...`, `content = ...`, and unversioned `_` entries.
+/// - **`cold`** *(optional flag)*:
+///   Container/field-level shorthand flag that marks every version entry except `#[current]` and
+///   `#[serialize]` (and their `|` aliases) cold for both deserialization and serialization.
+///   Individual entries or directions can opt back in to warm dispatch with `#[hot]` or
+///   per-attribute `hot`.
 /// - **`serialize = true | false` / `serialize(true | false)`** *(default: `true`; struct/enum level only)*:
 ///   Controls whether `serde::Serialize` and `backwards_compat::BackwardsCompatSerialize` (plus the
 ///   borrowed shadow wire type) are generated. Setting `serialize = false` allows fields that do not
@@ -214,12 +231,12 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 ///   `deserialize = false` allows fields that do not implement `Deserialize` or lets you provide a
 ///   manual or plain `#[derive(Deserialize)]` impl. Cannot be combined with `serialize = false` or
 ///   with field-level `#[backwards_compat(...)]`.
-/// - **`dump`** *(optional)*:
+/// - **`dump`** *(optional flag)*:
 ///   Prints the macro's generated token stream to `stderr` during compilation for inspection.
 /// - **`versions(...)` / `versions = [...]` / `versions = { ... }`**:
 ///   Declares the list of schema versions and transition paths. The active current version is the
 ///   entry marked `#[current]`, or defaults to the last non-untagged primary entry (or `1` if empty).
-/// - **`via = ProxyType` / `via(ProxyType)`** *(proxy redirection mode; mutually exclusive with `tag`, `content`, `versions`, and field-level `#[backwards_compat]`)*:
+/// - **`via = ProxyType` / `via(ProxyType)`** *(proxy redirection mode; mutually exclusive with `tag`, `content`, `external`, `versions`, and field-level `#[backwards_compat]`)*:
 ///   Delegates `Serialize`, `Deserialize`, `BackwardsCompat`, `BackwardsCompatDeserialize`, and
 ///   `BackwardsCompatSerialize` through a separate versioned proxy type. Supports `try_from`,
 ///   `try_into`, `fallible`, `from = fn_path` / `from(fn_path)`, `to = fn_path` / `to(fn_path)`,
@@ -235,35 +252,46 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 /// - **Combined (versioned container)**: Combine an outer `#[backwards_compat(versions(...))]`
 ///   container with field-level `#[backwards_compat(...)]` on its fields (preserving zero-clone
 ///   serialization via `serialize_ref`).
-/// - Each annotated field gets a private same-scope helper with `content = "data"` by default,
-///   supporting primitives, foreign types (`#[migrate(with = ...)]` / `#[migrate(try_with = ...)]`),
-///   `Option<T>`, `Vec<T>`, generics, lifetimes, const generics, and multiple fields of the same
-///   type with independent chains.
+/// - Each annotated field gets a private same-scope helper (`__BcField_...`) with `content = "data"`
+///   by default, supporting primitives, foreign types (`#[migrate(with = ...)]` /
+///   `#[migrate(try_with = ...)]`), `Option<T>`, `Vec<T>`, generics, lifetimes, const generics, and
+///   multiple fields of the same type with independent chains.
+///
+/// # Serde Attribute Support
+///
+/// Container, variant, and field `#[serde(...)]` attributes on `#[backwards_compat]` items are
+/// validated and directionally split between the owned deserialization wire type and the borrowed
+/// serialization wire type:
+/// - **Supported attributes**: `default`, `default = "path"`, `rename`, `rename_all`,
+///   `rename_all_fields`, `alias`, `deny_unknown_fields`, `transparent`, `from`, `try_from`, `into`,
+///   `bound`, `crate`, `expecting`, `untagged`, `tag`, `content`, `variant_identifier`,
+///   `field_identifier`, `skip`, `skip_serializing`, `skip_deserializing`, `skip_serializing_if`,
+///   `serialize_with`, `deserialize_with`, `with`, `flatten`, `borrow`, and `other`.
+/// - **Automatic dereferencing shims**: `skip_serializing_if`, `serialize_with`, and `with` are
+///   adapted automatically for borrowed serialization wires (`&'__wire` fields).
+/// - **Rejected attributes**: `#[serde(remote = "...")]` and `#[serde(getter = "...")]` are
+///   rejected at compile time; use `#[backwards_compat(via = ProxyType)]` instead.
 ///
 /// # Version Entry Directives
 ///
 /// - **`tag: Type`**: Sequential chain step (e.g. `1: ModelV1, 2: ModelV2, 3: Self`). Integer tags
-///   (`1`) and string tags (`"1"`) are matched strictly as native types.
+///   (`1`) and string tags (`"1"`) are matched strictly as native types and must be homogeneous across
+///   the container.
 /// - **`tag1 | tag2: Type`**: Inline tag aliases mapping multiple homogeneous wire tags (e.g.
 ///   `1 | 10: ModelV1`, `"1" | "v1": ModelV1`, or `_ | 1: ModelV1`) to the same type and migration
 ///   path. Combining versions that share a wire type and migration path on one row with `|` is
 ///   best practice and merges identical deserialization match arms in generated code. The first
 ///   non-`_` tag is canonical for `#[current]` / `#[serialize]`.
-/// - **`external`**: Uses externally tagged enum representation (`{ "1": ... }` in JSON, or
-///   compact variant indices in positional binary formats like `bincode`, `postcard`, `bitcode`).
-///   Mutually exclusive with `tag = ...`, `content = ...`, and `_`.
-/// - **`cold`**: Container/field-level shorthand flag that marks every version entry except
-///   `#[current]` and `#[serialize]` (and their `|` aliases) cold for both deserialization and
-///   serialization. Individual entries or directions can opt back in to warm dispatch with
-///   `#[hot]` or per-attribute `hot`.
 /// - **`_: Type` / `_: Self`**: Pre-backwards-compat (unversioned) entry used when the version tag
-///   field is absent. Multiple `_` entries are supported and tried in declaration order (`#[serde(untagged)]`).
+///   field is absent or mismatches the expected tag type. Multiple `_` entries are supported and
+///   tried in declaration order (`#[serde(untagged)]`).
 /// - **`tag: Type => target_tag` / `tag: Type => TargetType` / `tag: Type => Self`**: Custom DAG
 ///   transition jumping directly to another declared version by tag, by a matching declared type
-///   (or the domain type itself), or directly to `Self`. Explicit `=>` transitions also support
-///   back-and-forth type reuse (e.g. `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`). Implicit
-///   duplicate-type transition inheritance across separate rows is deprecated in 4.x and will be
-///   removed in 5.0; prefer `|`-combined rows or explicit `=>` transitions.
+///   (or the domain type itself), or directly to `Self` (including same-type `Self => Self`
+///   normalization). Explicit `=>` transitions also support back-and-forth type reuse (e.g.
+///   `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`). Implicit duplicate-type transition inheritance
+///   across separate rows is deprecated in 4.x and will be removed in 5.0; prefer `|`-combined
+///   rows or explicit `=>` transitions.
 /// - **`#[current]`**: Explicitly designates the active current schema version (required only when
 ///   it is not the last primary entry in `versions`).
 /// - **`#[cold]`**: Marks both deserialization/migration and serialization cold on a version entry
@@ -282,7 +310,7 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 ///   order, or bare `#[migrate(hot)]`) overrides a higher-level `cold` (container/field-level
 ///   `cold` or entry-level `#[cold]`) for deserialization/migration only. Legacy `#[fallible]` and
 ///   `#[with(fn_path)]` remain accepted as deprecated aliases (emitting a compiler warning) and
-///   will be removed in the next major version.
+///   will be removed in 5.0.
 /// - **`#[serialize]` / `#[serialize(into | try_into | with = fn_path | try_with = fn_path [, cold | hot])]`**:
 ///   Overrides which version is emitted during default serialization (useful for rolling
 ///   deployments). Bare `#[serialize]` and `#[serialize(into)]` convert via `From<&Self>` (or
@@ -304,18 +332,23 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 /// # Key Capabilities
 ///
 /// 1. **Streaming-First Deserialization**: Zero-buffer fast path when the version tag appears first,
-///    prefix-only buffering when out-of-order, direct version dispatch, single-pass untagged
+///    prefix-only buffering when out-of-order, direct version dispatch in
+///    `(warm current) -> (warm reverse-DAG) -> (cold reverse-DAG)` order, single-pass untagged
 ///    fallback, and fail-fast errors on unknown/future/disabled versions.
-/// 2. **Struct, Enum, & Field-Level Versioning**: Works on named structs, tuple structs, unit structs,
-///    enums, and individual struct/enum fields.
-/// 3. **Zero-Copy / Zero-Allocation Serialization**: Domain models do not need `#[derive(Clone)]`.
+/// 2. **Struct, Enum, Field-Level, & Proxy Versioning**: Works on named structs, tuple structs, unit
+///    structs, enums, individual fields, and `via = ProxyType` domain wrappers.
+/// 3. **Internal, Adjacent, & External Tagging**: Supports self-describing and positional binary
+///    formats (`postcard`, `bitcode`, `rmp-serde`, `ciborium`, JSON, TOML, RON, YAML, etc.).
+/// 4. **Zero-Copy / Zero-Clone Serialization**: Domain models do not need `#[derive(Clone)]`.
 ///    Serialization borrows fields directly using generated shadow borrowed structs/enums and native
-///    integer or string version tags.
-/// 4. **Generics, Lifetimes, & Const Generics**: Fully supports generic types, lifetime parameters,
+///    integer or string version tags while supporting `#[serde(...)]` container, variant, and field
+///    attributes.
+/// 5. **Generics, Lifetimes, & Const Generics**: Fully supports generic types, lifetime parameters,
 ///    const generics, and `where` clauses.
-/// 5. **Metadata & Opt-In Migration Tracking**: Implements `BackwardsCompat` (`CURRENT_VERSION`,
-///    `SERIALIZE_VERSION`, `SUPPORTED_VERSIONS`, `ACCEPTS_UNTAGGED`) and `Migrated<T>`.
-/// 6. **Always-Inlined Migrations**: Multi-step migration chains are inlined directly into each
+/// 6. **Metadata, Runtime Selection, & Tracking**: Implements `BackwardsCompat` (`CURRENT_VERSION`,
+///    `SERIALIZE_VERSION`, `SUPPORTED_VERSIONS`, `ACCEPTS_UNTAGGED`, `TAGGING`),
+///    `BackwardsCompatDeserialize`, `BackwardsCompatSerialize`, and `Migrated<T>`.
+/// 7. **Always-Inlined Migrations**: Multi-step migration chains are inlined directly into each
 ///    version's deserialization arm without requiring extra trait bounds or unified error types;
 ///    fallible steps only require `core::fmt::Display`.
 ///
@@ -368,18 +401,19 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 /// }
 /// ```
 ///
-/// ### 3. Fallible Migrations with `#[migrate(try_with = ...)]`
+/// ### 3. External Tagging & Serde Attributes
 ///
 /// ```rust,ignore
 /// #[backwards_compat(
-///     tag = "ver",
+///     external,
 ///     versions(
-///         #[migrate(try_with = parse_v1)] 1: ServerV1,
+///         #[migrate(try_from)] 1: TelemetryV1,
 ///         2: Self,
 ///     )
 /// )]
-/// pub struct Server {
-///     pub port: u16,
+/// #[serde(default)]
+/// pub struct TelemetryFrame {
+///     pub reading: i16,
 /// }
 /// ```
 ///
@@ -397,7 +431,7 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 /// }
 /// ```
 ///
-/// ### 5. Rolling Deployments (`#[serialize]`) & Inline Tag Aliases (`|`)
+/// ### 5. Rolling Deployments (`#[serialize]`) & Proxy Redirection (`via`)
 ///
 /// ```rust,ignore
 /// #[backwards_compat(
@@ -407,6 +441,12 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 ///         #[current] 2: Self,
 ///     )
 /// )]
+/// pub struct ConfigWire {
+///     pub name: String,
+///     pub port: u16,
+/// }
+///
+/// #[backwards_compat(via = ConfigWire)]
 /// pub struct Config {
 ///     pub name: String,
 ///     pub port: u16,

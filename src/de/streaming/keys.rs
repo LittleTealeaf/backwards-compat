@@ -15,6 +15,7 @@ use serde::de::{
 pub struct InternalKey<'k>(pub &'k str);
 
 impl<'k> InternalKey<'k> {
+    /// Creates an [`InternalKey`] seed matching `tag_field`.
     #[must_use]
     pub const fn new(tag_field: &'k str) -> Self {
         Self(tag_field)
@@ -218,11 +219,14 @@ impl<'de> Visitor<'de> for InternalKeyVisitor<'_, 'de> {
 /// draining unrecognized nested container keys via [`IgnoredAny`].
 #[derive(Debug, Clone, Copy)]
 pub struct AdjacentTagKey<'k> {
+    /// Expected version tag field name.
     pub tag: &'k str,
+    /// Expected payload content field name.
     pub content: &'k str,
 }
 
 impl<'k> AdjacentTagKey<'k> {
+    /// Creates an [`AdjacentTagKey`] seed matching `tag` and `content`.
     #[must_use]
     pub const fn new(tag: &'k str, content: &'k str) -> Self {
         Self { tag, content }
@@ -445,11 +449,14 @@ impl<'de> Visitor<'de> for AdjacentTagKeyVisitor<'_> {
 /// unrecognized keys into [`Content`] so an untagged fallback can replay them.
 #[derive(Debug, Clone, Copy)]
 pub struct AdjacentKey<'k> {
+    /// Expected version tag field name.
     pub tag: &'k str,
+    /// Expected payload content field name.
     pub content: &'k str,
 }
 
 impl<'k> AdjacentKey<'k> {
+    /// Creates an [`AdjacentKey`] seed matching `tag` and `content`.
     #[must_use]
     pub const fn new(tag: &'k str, content: &'k str) -> Self {
         Self { tag, content }

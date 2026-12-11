@@ -28,6 +28,7 @@ impl<M> RemainingMapDeserializer<'_, M> {
 }
 
 impl<M> RemainingMapDeserializer<'_, FlatMapAccess<M>> {
+    /// Wraps a [`MapAccess`] in [`FlatMapAccess`] for streaming internally-tagged struct deserialization.
     #[inline]
     #[must_use]
     pub const fn new(map: M) -> Self {

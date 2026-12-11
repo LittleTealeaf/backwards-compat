@@ -1,4 +1,4 @@
-//! Desktop & CLI application configuration evolving across 5 schemas.
+//! Desktop & CLI application configuration evolving across 6 schemas (2 unversioned + 4 versioned).
 //!
 //! # Scenario
 //! A developer tool originally shipped *two* different unversioned JSON config layouts before
@@ -10,7 +10,7 @@
 //! - `1`: `AppConfigV1` (`#[cold]`) — first tagged schema, flat settings
 //! - `2`: `AppConfigV2` (`#[cold]`) — grouped editor + telemetry flags
 //! - `3`: `AppConfigV3` — added plugin list and update channel
-//! - `4`: `AppConfig` (`#[current]`) — structured `EditorSettings`, `UpdateChannel`, and profiles
+//! - `4`: `AppConfig` (`#[current]`) — structured `EditorSettings` and `UpdateChannel`
 //!
 //! # Features Demonstrated
 //! - Internal tagging (`tag = "schema_version"`) with integer version tags

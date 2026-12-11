@@ -15,31 +15,57 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Unexpecte
 
 pub use borrowed::{ContentRefDeserializer, MapRefDeserializer};
 
+/// Buffered representation of an arbitrary Serde data model value used for
+/// prefix-only slow paths and multi-arm untagged fallback replay.
 #[derive(Debug)]
 pub enum Content<'de> {
+    /// A `bool` value.
     Bool(bool),
+    /// An unsigned 8-bit integer.
     U8(u8),
+    /// An unsigned 16-bit integer.
     U16(u16),
+    /// An unsigned 32-bit integer.
     U32(u32),
+    /// An unsigned 64-bit integer.
     U64(u64),
+    /// A boxed unsigned 128-bit integer.
     U128(Box<u128>),
+    /// A signed 8-bit integer.
     I8(i8),
+    /// A signed 16-bit integer.
     I16(i16),
+    /// A signed 32-bit integer.
     I32(i32),
+    /// A signed 64-bit integer.
     I64(i64),
+    /// A boxed signed 128-bit integer.
     I128(Box<i128>),
+    /// A 32-bit floating-point number.
     F32(f32),
+    /// A 64-bit floating-point number.
     F64(f64),
+    /// A Unicode scalar value.
     Char(char),
+    /// An owned boxed string slice.
     String(Box<str>),
+    /// A borrowed string slice tied to lifetime `'de`.
     Str(&'de str),
+    /// An owned boxed byte slice.
     ByteBuf(Box<[u8]>),
+    /// A borrowed byte slice tied to lifetime `'de`.
     Bytes(&'de [u8]),
+    /// An absent `Option` value (`None`).
     None,
+    /// A present `Option` value (`Some`).
     Some(Box<Self>),
+    /// A unit `()` or unit struct value.
     Unit,
+    /// A newtype struct value wrapping an inner [`Content`].
     Newtype(Box<Self>),
+    /// A sequence of [`Content`] elements.
     Seq(Box<Vec<Self>>),
+    /// A sequence of `(key, value)` pairs representing a map or struct.
     Map(Box<Vec<(Self, Self)>>),
 }
 
