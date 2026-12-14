@@ -51,7 +51,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run Clippy
-        uses: LittleTealeaf/github-actions/cargo-clippy@350dcdcaab33a65d134413624b870867ebf13979 # v1.1.0
+        uses: LittleTealeaf/github-actions/cargo-clippy@ad374bfcb3afe056739c294513abc3f8fd7bf058 # v1.4.1
         with:
           args: --all-targets
 
@@ -90,7 +90,7 @@ jobs:
           toolchain: stable
           cache-key: test-linux
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: nextest
       - name: Run Workspace Tests (all features)
@@ -138,7 +138,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run Gungraun Benchmarks
-        uses: LittleTealeaf/github-actions/cargo-gungraun@9082b2c158664779609fdb3c389cd4df98f5eb83 # v1.2.1
+        uses: LittleTealeaf/github-actions/cargo-gungraun@ad374bfcb3afe056739c294513abc3f8fd7bf058 # v1.4.1
         with:
           bench: serde_bench
           default-branch: master
@@ -154,7 +154,7 @@ jobs:
         with:
           cache-key: coverage
       - name: Run Cargo Test Coverage
-        uses: LittleTealeaf/github-actions/cargo-test-coverage@350dcdcaab33a65d134413624b870867ebf13979 # v1.1.0
+        uses: LittleTealeaf/github-actions/cargo-test-coverage@ad374bfcb3afe056739c294513abc3f8fd7bf058 # v1.4.1
         with:
           workspace: "true"
           all-features: "true"
@@ -177,7 +177,7 @@ jobs:
           toolchain: stable
           cache-key: semver-checks
       - name: Install cargo-semver-checks
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-semver-checks
       - name: Check SemVer Compatibility
@@ -208,7 +208,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure & Compare Binary Size
-        uses: LittleTealeaf/github-actions/cargo-binary-size@9082b2c158664779609fdb3c389cd4df98f5eb83 # v1.2.1
+        uses: LittleTealeaf/github-actions/cargo-binary-size@ad374bfcb3afe056739c294513abc3f8fd7bf058 # v1.4.1
         with:
           cargo-args: --release --examples --all-features
           target-label: linux-x86_64
