@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.7.0](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.4...v4.7.0) (2026-12-21)
+
+
+### Features
+
+* promote separate-row duplicate-type transition inheritance to first-class ([#148](https://github.com/LittleTealeaf/backwards-compat/issues/148)) ([63b93a1](https://github.com/LittleTealeaf/backwards-compat/commit/63b93a11b4b3166823f60484eec625eda9849758))
+
 ## [4.6.4](https://github.com/LittleTealeaf/backwards-compat/compare/v4.6.3...v4.6.4) (2026-12-07)
 
 
