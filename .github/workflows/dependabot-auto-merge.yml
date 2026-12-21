@@ -10,7 +10,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: LittleTealeaf/github-actions/.github/workflows/dependabot-auto-merge.yml@2d986af1080e5da0702e797a787f215376ca5514 # v1.6.0
+    uses: LittleTealeaf/github-actions/.github/workflows/dependabot-auto-merge.yml@90865f655d35cc783d45a4283d09d915b929f976 # v1.6.1
     with:
       merge-method: 'squash'
       allow-major: false
