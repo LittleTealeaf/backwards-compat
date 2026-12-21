@@ -370,10 +370,7 @@ mod tuple_and_scalar_roundtrips {
     pub struct PlainTupleV1(pub Vec<u16>);
 
     #[backwards_compat(content = "data", versions(_: Self, 1: PlainTupleV1, 2: Self))]
-    #[allow(
-        deprecated,
-        reason = "tests deprecated separate-row duplicate-type inheritance"
-    )]
+    #[allow(deprecated, reason = "tests identical separate rows")]
     #[derive(Debug, PartialEq, Eq)]
     pub struct PlainTuple(pub Vec<u32>);
 
@@ -384,10 +381,7 @@ mod tuple_and_scalar_roundtrips {
     }
 
     #[backwards_compat(content = "data", versions(_: Self, 1: Self))]
-    #[allow(
-        deprecated,
-        reason = "tests deprecated separate-row duplicate-type inheritance"
-    )]
+    #[allow(deprecated, reason = "tests identical separate rows")]
     #[derive(Debug, PartialEq, Eq)]
     pub struct CustomTuple(
         #[serde(

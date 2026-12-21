@@ -280,8 +280,9 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 /// - **`tag1 | tag2: Type`**: Inline tag aliases mapping multiple homogeneous wire tags (e.g.
 ///   `1 | 10: ModelV1`, `"1" | "v1": ModelV1`, or `_ | 1: ModelV1`) to the same type and migration
 ///   path. Combining versions that share a wire type and migration path on one row with `|` is
-///   best practice and merges identical deserialization match arms in generated code. The first
-///   non-`_` tag is canonical for `#[current]` / `#[serialize]`.
+///   best practice and merges identical deserialization match arms in generated code. On a `|` row,
+///   `#[serializable]` applies to all tags, and `#[serialize]` uses the first tag as the default
+///   `Serialize` version while making the remaining tags runtime-`#[serializable]`.
 /// - **`_: Type` / `_: Self`**: Pre-backwards-compat (unversioned) entry used when the version tag
 ///   field is absent or mismatches the expected tag type. Multiple `_` entries are supported and
 ///   tried in declaration order (`#[serde(untagged)]`).
@@ -289,9 +290,11 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 ///   transition jumping directly to another declared version by tag, by a matching declared type
 ///   (or the domain type itself), or directly to `Self` (including same-type `Self => Self`
 ///   normalization). Explicit `=>` transitions also support back-and-forth type reuse (e.g.
-///   `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`). Implicit duplicate-type transition inheritance
-///   across separate rows is deprecated in 4.x and will be removed in 5.0; prefer `|`-combined
-///   rows or explicit `=>` transitions.
+///   `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`). Multiple rows may also share the same wire type
+///   when individual versions need distinct per-row attributes (such as `_`, `#[serialize]`,
+///   `#[serializable]`, `#[cfg(...)]`, or `#[cold]`); rows without an explicit `=>` or
+///   `#[migrate(...)]` automatically inherit the transition from a matching row of the same type
+///   (separate rows with zero differences emit a warning to combine them with `|`).
 /// - **`#[current]`**: Explicitly designates the active current schema version (required only when
 ///   it is not the last primary entry in `versions`).
 /// - **`#[cold]`**: Marks both deserialization/migration and serialization cold on a version entry

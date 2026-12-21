@@ -154,7 +154,7 @@ impl VersionMode {
 struct ExtCanonicalVariant<'a> {
     idx_const: syn::Ident,
     tag: &'a VersionTag,
-    variant_name: String,
+    aliases: Vec<&'a VersionTag>,
     cfg: Option<TokenStream>,
 }
 
@@ -163,9 +163,15 @@ fn collect_external_variants<'a>(
     dag_plan: &DagPlan,
     prefix: &str,
 ) -> Vec<ExtCanonicalVariant<'a>> {
-    let mut variants = Vec::new();
+    let mut variants: Vec<ExtCanonicalVariant<'a>> = Vec::new();
     for (i, v) in input.versions.iter().enumerate() {
-        if v.tag.is_untagged() || v.is_alias {
+        if v.tag.is_untagged() {
+            continue;
+        }
+        if v.is_alias {
+            if let Some(last) = variants.last_mut() {
+                last.aliases.push(&v.tag);
+            }
             continue;
         }
         let Some(path) = dag_plan.paths.get(i) else {
@@ -175,7 +181,7 @@ fn collect_external_variants<'a>(
         variants.push(ExtCanonicalVariant {
             idx_const,
             tag: &v.tag,
-            variant_name: v.tag.to_tag_string(),
+            aliases: Vec::new(),
             cfg: path.cfg.clone(),
         });
     }
@@ -189,7 +195,7 @@ fn collect_external_variants<'a>(
         variants.push(ExtCanonicalVariant {
             idx_const,
             tag: &input.current_version,
-            variant_name: input.current_version.to_tag_string(),
+            aliases: Vec::new(),
             cfg: None,
         });
     }
@@ -229,34 +235,31 @@ fn emit_ext_variant_indices(
 }
 
 fn ext_variant_lookup(variants: &[ExtCanonicalVariant<'_>], tag: &VersionTag) -> (TokenStream, String) {
-    variants
-        .iter()
-        .find(|v| v.canonical_tag_matches(tag))
-        .map_or_else(
-            || (quote!(0u32), tag.to_tag_string()),
-            |var| {
-                let idx_ident = &var.idx_const;
-                let idx_expr = var.cfg.as_ref().map_or_else(
-                    || quote!(#idx_ident),
-                    |pred| {
-                        quote! {
-                            {
-                                #[cfg(#pred)]
-                                { #idx_ident }
-                                #[cfg(not(#pred))]
-                                { 0u32 }
-                            }
+    variants.iter().find(|v| v.tag_matches(tag)).map_or_else(
+        || (quote!(0u32), tag.to_tag_string()),
+        |var| {
+            let idx_ident = &var.idx_const;
+            let idx_expr = var.cfg.as_ref().map_or_else(
+                || quote!(#idx_ident),
+                |pred| {
+                    quote! {
+                        {
+                            #[cfg(#pred)]
+                            { #idx_ident }
+                            #[cfg(not(#pred))]
+                            { 0u32 }
                         }
-                    },
-                );
-                (idx_expr, var.variant_name.clone())
-            },
-        )
+                    }
+                },
+            );
+            (idx_expr, tag.to_tag_string())
+        },
+    )
 }
 
 impl ExtCanonicalVariant<'_> {
-    fn canonical_tag_matches(&self, tag: &VersionTag) -> bool {
-        self.tag.matches(tag)
+    fn tag_matches(&self, tag: &VersionTag) -> bool {
+        self.tag.matches(tag) || self.aliases.iter().any(|alias| alias.matches(tag))
     }
 }
 
@@ -526,7 +529,7 @@ pub fn generate_backwards_compat(
 
     let extra = extra_items.unwrap_or_default();
     let legacy_deprecation_warnings = emit_legacy_deprecation_warnings(
-        input.legacy_warnings.iter().chain(&dag_plan.legacy_warnings),
+        input.legacy_warnings.iter().chain(&dag_plan.warnings),
         &input.allow_attrs,
     );
 

@@ -950,6 +950,14 @@ impl Parse for BackwardsCompatArgs {
                     let ser_hot = ser_override == Some(Temperature::Hot);
 
                     for (idx, (tag, tag_span)) in tags.into_iter().enumerate() {
+                        let (entry_serialize, entry_serializable) = if idx == 0 {
+                            (serialize_entry_mode.clone(), serializable.clone())
+                        } else {
+                            (
+                                None,
+                                serializable.clone().or_else(|| serialize_entry_mode.clone()),
+                            )
+                        };
                         versions.push(VersionEntry {
                             cfgs: cfgs.clone(),
                             tag,
@@ -958,13 +966,9 @@ impl Parse for BackwardsCompatArgs {
                             fallible,
                             has_migrate_attr: migrate_attr_span.is_some(),
                             is_current: idx == 0 && is_current,
-                            serialize: if idx == 0 {
-                                serialize_entry_mode.take()
-                            } else {
-                                None
-                            },
+                            serialize: entry_serialize,
                             is_alias: idx > 0,
-                            serializable: if idx == 0 { serializable.take() } else { None },
+                            serializable: entry_serializable,
                             de_cold,
                             ser_cold,
                             de_hot,

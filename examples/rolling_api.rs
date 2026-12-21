@@ -16,6 +16,8 @@
 //!
 //! # Features Demonstrated
 //! - Rolling deployment `#[serialize]` pinned to a prior version (v3 while v4 is `#[current]`)
+//! - Separate rows sharing a wire type (`SessionV3`) with distinct per-row attributes (`_`,
+//!   `#[serialize]`, and `#[cfg(feature = "std")]`) and automatic transition inheritance
 //! - Runtime version selection: `#[serializable]`, `#[serializable(with = ...)]`,
 //!   `#[serializable(try_with = ...)]`, `BackwardsCompatSerialize`, `as_version`,
 //!   `serialize_as_version`, `SERIALIZABLE_VERSIONS`
@@ -64,8 +66,12 @@ struct SessionV3 {
 
 /// Current (v4) session state.
 ///
-/// Notice that `#[serialize]` is on v3 while `#[current]` is on v4:
-/// - `serde_json::to_string(&session)` emits **v3** so legacy cluster nodes can still read it.
+/// Notice that `#[serialize]` is on v3 while `#[current]` is on v4, and `SessionV3` is shared
+/// across separate rows so each version can carry its own attributes:
+/// - `_: SessionV3` accepts unversioned legacy v3 payloads, inheriting `=> Self` from v3.
+/// - `#[serialize] 3: SessionV3 => Self` emits **v3** by default so legacy cluster nodes can still
+///   read it.
+/// - `#[cfg(feature = "std")] 30: SessionV3 => Self` accepts an optional feature-gated wire tag.
 /// - `session.as_version(4)` emits **v4** for upgraded peers.
 /// - `session.as_version(2)` emits **v2** (failing cleanly if `mfa_verified` is required).
 #[backwards_compat(
@@ -74,8 +80,11 @@ struct SessionV3 {
         #[cold] 1: SessionV1,
         #[serializable(try_with = downgrade_to_v2)]
         2: SessionV2,
+        _: SessionV3,
         #[serialize]
-        3: SessionV3,
+        3: SessionV3 => Self,
+        #[cfg(feature = "std")]
+        30: SessionV3 => Self,
         #[current]
         #[serializable]
         4: Self,
@@ -296,6 +305,32 @@ fn main() {
         default_json.contains(r#""v":3"#),
         "default serialization must emit v3 during rolling deploy"
     );
+
+    // Separate rows sharing `SessionV3`: unversioned `_`, default-serialized v3, and cfg-gated v30.
+    let from_untagged_v3: SessionState = serde_json::from_str(black_box(
+        r#"{"user_id":"usr_42","expires_at":1900000000,"scopes":["read","write"]}"#,
+    ))
+    .expect("decode unversioned SessionV3");
+    assert_eq!(
+        from_untagged_v3, session,
+        "unversioned SessionV3 must inherit `=> Self` from v3"
+    );
+
+    let from_v3: SessionState =
+        serde_json::from_str(black_box(&default_json)).expect("decode tagged v3 SessionV3");
+    assert_eq!(from_v3, session, "tagged v3 must round-trip to SessionState");
+
+    #[cfg(feature = "std")]
+    {
+        let from_v30: SessionState = serde_json::from_str(black_box(
+            r#"{"v":30,"user_id":"usr_42","expires_at":1900000000,"scopes":["read","write"]}"#,
+        ))
+        .expect("decode cfg-gated v30 SessionV3");
+        assert_eq!(
+            from_v30, session,
+            "cfg-gated v30 row sharing SessionV3 must decode to SessionState"
+        );
+    }
 
     // Runtime version selection via `as_version`.
     let v4_json = serde_json::to_string(black_box(&session.as_version(4))).expect("serialize as v4");

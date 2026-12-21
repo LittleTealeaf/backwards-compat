@@ -78,14 +78,44 @@ pub struct DagPlan {
     pub serialize_wire_ty: Type,
     pub serialize_target_is_wire: bool,
     pub serialize_mode: SerializeConvertMode,
-    // LEGACY (deprecated): remove in 5.0
-    pub legacy_warnings: Vec<LegacyAttrWarning>,
+    pub warnings: Vec<LegacyAttrWarning>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum NextTarget {
     TerminalTarget,
     VersionIndex(usize),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum SerializeModeKey {
+    Into,
+    TryInto,
+    With(String),
+    TryWith(String),
+}
+
+impl SerializeModeKey {
+    fn from_mode(mode: &SerializeConvertMode) -> Self {
+        match mode {
+            SerializeConvertMode::Into => Self::Into,
+            SerializeConvertMode::TryInto => Self::TryInto,
+            SerializeConvertMode::With(p) => Self::With(p.to_token_stream().to_string()),
+            SerializeConvertMode::TryWith(p) => Self::TryWith(p.to_token_stream().to_string()),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct IdenticalRowKey<'a> {
+    ty: &'a Type,
+    next_target: NextTarget,
+    with_fn: Option<String>,
+    cfgs: Vec<String>,
+    serialize: Option<SerializeModeKey>,
+    serializable: Option<SerializeModeKey>,
+    /// Bitmask of `(fallible, is_current, de_cold, ser_cold, de_hot, ser_hot)`.
+    flags: u8,
 }
 
 /// Resolves an explicit `=> <Type>` transition target to either `TerminalTarget` or a concrete
@@ -193,7 +223,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
             serialize_wire_ty: input.target_ty.clone(),
             serialize_target_is_wire: true,
             serialize_mode: SerializeConvertMode::Into,
-            legacy_warnings: Vec::new(),
+            warnings: Vec::new(),
         });
     }
 
@@ -311,26 +341,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         }
     }
 
-    // LEGACY (deprecated): remove in 5.0
-    let mut legacy_warnings: Vec<LegacyAttrWarning> = Vec::new();
-    let mut last_warned_row: Option<usize> = None;
-    let mut record_inheritance_warning = |i: usize, src_idx: usize, tag_span: proc_macro2::Span| {
-        if !input.deserialize {
-            return;
-        }
-        let row_i = row_ids.get(i).copied();
-        let row_src = row_ids.get(src_idx).copied();
-        if row_i != row_src && last_warned_row != row_i {
-            // LEGACY (deprecated): remove in 5.0
-            legacy_warnings.push(LegacyAttrWarning {
-                span: tag_span,
-                note: "deprecated: implicit duplicate-type transition inheritance across separate rows will be removed in 5.0; combine versions on one row with `|` (e.g. `1 | 2: Type => Target`) or specify an explicit `=>` transition",
-            });
-            last_warned_row = row_i;
-        }
-    };
-
-    // Guard against legacy duplicate-type inheritance jumping over an intermediate row of the
+    // Guard against duplicate-type transition inheritance jumping over an intermediate row of the
     // same type that defines a `with`/`try_with` migration function.
     let has_intermediate_with_fn = |from_idx: usize, to_idx: usize, ty: &Type, uncond_only: bool| {
         let from_row = row_ids.get(from_idx).copied();
@@ -342,6 +353,10 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         })
     };
 
+    // Separate rows sharing a wire type without an explicit `=>` or `#[migrate(...)]` inherit
+    // the transition target and converter from a matching row of the same type. This enables
+    // per-row attributes (such as `#[serialize]`, `#[cfg(...)]`, or unversioned `_`) without
+    // duplicating transitions.
     let mut transition_sources: Vec<usize> = (0..n).collect();
     for (i, v) in input.versions.iter().enumerate() {
         if v.explicit_next.is_none()
@@ -366,7 +381,6 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
                 if let Some(src_slot) = transition_sources.get_mut(i) {
                     *src_slot = src_idx;
                 }
-                record_inheritance_warning(i, src_idx, v.tag_span);
             } else if explicit_same_idx.is_none() {
                 let last_same_idx = if uncond_only {
                     last_uncond.get(&v.ty).copied().unwrap_or(i)
@@ -383,9 +397,48 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
                     if let Some(src_slot) = transition_sources.get_mut(i) {
                         *src_slot = last_same_idx;
                     }
-                    record_inheritance_warning(i, last_same_idx, v.tag_span);
                 }
             }
+        }
+    }
+
+    // Warn when two separate rows have zero differences (same wire type, resolved transition,
+    // converter, cfgs, temperature, and serialization/current attributes) and can be combined
+    // into a single `|`-delimited row.
+    let mut warnings: Vec<LegacyAttrWarning> = Vec::new();
+    let mut seen_rows: HashSet<IdenticalRowKey<'_>> = HashSet::with_capacity(n);
+    for (i, v) in input.versions.iter().enumerate() {
+        if i > 0 && v.is_alias {
+            continue;
+        }
+        let Some(&next_target) = next_targets.get(i) else {
+            continue;
+        };
+        let src_idx = transition_sources.get(i).copied().unwrap_or(i);
+        let src_entry = input.versions.get(src_idx).unwrap_or(v);
+        let flags = u8::from(src_entry.fallible)
+            | (u8::from(v.is_current) << 1)
+            | (u8::from(v.de_cold) << 2)
+            | (u8::from(v.ser_cold) << 3)
+            | (u8::from(v.de_hot) << 4)
+            | (u8::from(v.ser_hot) << 5);
+        let key = IdenticalRowKey {
+            ty: &v.ty,
+            next_target,
+            with_fn: src_entry
+                .with_fn
+                .as_ref()
+                .map(|p| p.to_token_stream().to_string()),
+            cfgs: v.cfgs.iter().map(|c| c.tokens.to_string()).collect(),
+            serialize: v.serialize.as_ref().map(SerializeModeKey::from_mode),
+            serializable: v.serializable.as_ref().map(SerializeModeKey::from_mode),
+            flags,
+        };
+        if !seen_rows.insert(key) {
+            warnings.push(LegacyAttrWarning {
+                span: v.tag_span,
+                note: "combine identical items in the same list (e.g. `1 | 2: Type`)",
+            });
         }
     }
 
@@ -552,7 +605,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         serialize_wire_ty,
         serialize_target_is_wire,
         serialize_mode: input.serialize_mode.clone(),
-        legacy_warnings,
+        warnings,
     })
 }
 

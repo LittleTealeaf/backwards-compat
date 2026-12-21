@@ -1339,7 +1339,7 @@ fn test_parse_and_validate_serializable_attr() {
     })
     .unwrap();
     assert_eq!(args.versions[0].serializable, Some(SerializeConvertMode::Into));
-    assert_eq!(args.versions[1].serializable, None); // pipe alias does not inherit
+    assert_eq!(args.versions[1].serializable, Some(SerializeConvertMode::Into)); // pipe alias inherits #[serializable]
     assert_eq!(
         args.versions[2].serializable,
         Some(SerializeConvertMode::With(syn::parse_quote!(my_mod::to_v2)))
@@ -1351,6 +1351,23 @@ fn test_parse_and_validate_serializable_attr() {
         )))
     );
     assert_eq!(args.versions[4].serializable, Some(SerializeConvertMode::Into));
+
+    // #[serialize] on a multi-tag pipe row uses the first tag for default Serialize and
+    // marks the remaining alias tags runtime-serializable with the same mode.
+    let ser_pipe: BackwardsCompatArgs = syn::parse2(quote::quote! {
+        versions(
+            #[serialize(with = my_mod::to_b)] 1 | 2 | 3: TestB,
+            4: Self,
+        )
+    })
+    .unwrap();
+    let expected_mode = SerializeConvertMode::With(syn::parse_quote!(my_mod::to_b));
+    assert_eq!(ser_pipe.versions[0].serialize, Some(expected_mode.clone()));
+    assert_eq!(ser_pipe.versions[0].serializable, None);
+    assert_eq!(ser_pipe.versions[1].serialize, None);
+    assert_eq!(ser_pipe.versions[1].serializable, Some(expected_mode.clone()));
+    assert_eq!(ser_pipe.versions[2].serialize, None);
+    assert_eq!(ser_pipe.versions[2].serializable, Some(expected_mode));
 
     // Duplicate #[serializable]
     let err_dup = syn::parse2::<BackwardsCompatArgs>(quote::quote! {

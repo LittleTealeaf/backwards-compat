@@ -933,7 +933,7 @@ pub fn generate_field_helper(
     };
 
     let legacy_deprecation_warnings = codegen::emit_legacy_deprecation_warnings(
-        input.legacy_warnings.iter().chain(&dag_plan.legacy_warnings),
+        input.legacy_warnings.iter().chain(&dag_plan.warnings),
         &spec.allow_attrs,
     );
 
