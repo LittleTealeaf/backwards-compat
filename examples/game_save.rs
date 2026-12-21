@@ -191,6 +191,9 @@ pub struct SaveFile {
     zone: String,
     inventory: Vec<InventoryItem>,
     hardcore_mode: bool,
+    /// Runtime-only unsaved-changes flag (omitted completely from shadow wire types).
+    #[serde(skip)]
+    session_dirty: bool,
 }
 
 impl From<AlphaSave> for SaveV2 {
@@ -267,6 +270,7 @@ fn upgrade_v3_validated(v3: SaveV3) -> Result<SaveFile, SaveMigrationError> {
         zone: v3.zone,
         inventory: v3.inventory,
         hardcore_mode: false,
+        session_dirty: false,
     })
 }
 
@@ -307,6 +311,7 @@ pub fn sample_save() -> SaveFile {
             InventoryItem::KeyItem("Citadel Key".to_owned()),
         ],
         hardcore_mode: true,
+        session_dirty: false,
     }
 }
 
@@ -400,9 +405,18 @@ fn main() {
 
     // 6. Multi-format persistence: JSON, RON, MessagePack, and CBOR.
     let sample = sample_save();
-    let json_out = serde_json::to_string(black_box(&sample)).expect("serialize JSON save");
+    let mut dirty_sample = sample.clone();
+    dirty_sample.session_dirty = true;
+    let json_out = serde_json::to_string(black_box(&dirty_sample)).expect("serialize JSON save");
+    assert!(
+        !json_out.contains("session_dirty"),
+        "skipped session_dirty flag must not appear in serialized JSON: {json_out}"
+    );
     let json_in: SaveFile = serde_json::from_str(black_box(&json_out)).expect("decode JSON save");
-    assert_eq!(json_in, sample, "JSON save round-trip must match");
+    assert_eq!(
+        json_in, sample,
+        "JSON save round-trip must match with session_dirty reset to false"
+    );
 
     let ron_out = ron::to_string(black_box(&sample)).expect("serialize RON save");
     let ron_in: SaveFile = ron::from_str(black_box(&ron_out)).expect("decode RON save");
@@ -423,8 +437,10 @@ fn main() {
         let schema = black_box(schemars::schema_for!(SaveFile));
         let schema_json = serde_json::to_string(black_box(&schema)).expect("serialize schema");
         assert!(
-            schema_json.contains("save_format") && schema_json.contains("item_v"),
-            "generated schema must describe both SaveFile and nested InventoryItem versions"
+            schema_json.contains("save_format")
+                && schema_json.contains("item_v")
+                && !schema_json.contains("session_dirty"),
+            "generated schema must describe SaveFile and InventoryItem versions while omitting skipped session_dirty"
         );
     }
 }

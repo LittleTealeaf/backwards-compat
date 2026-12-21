@@ -18,7 +18,8 @@
 //! - Sequential infallible `From` migration chain
 //! - Per-version `#[cold]` outlining on ancient schemas to keep the v4 hot path compact
 //! - First-class Serde attributes: container `#[serde(default)]`, field `#[serde(alias = ...)]`,
-//!   and `#[serde(skip_serializing_if = ...)]` (both std methods and generic predicates)
+//!   `#[serde(skip_serializing_if = ...)]` (both std methods and generic predicates), and
+//!   `#[serde(skip)]` (omitted completely from generated shadow wire types)
 //! - `Migrated<AppConfig>` to detect whether a user's config file was upgraded on load
 //! - `BackwardsCompat` metadata constants (`CURRENT_VERSION`, `SUPPORTED_VERSIONS`, `TAGGING`, etc.)
 //! - Optional `schemars::JsonSchema` generation (`cargo run --example app_config --features schemars`)
@@ -120,6 +121,15 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
+/// Runtime-only metadata that does not implement `Serialize`, `Deserialize`, or `JsonSchema`.
+///
+/// Because `AppConfig::runtime_cache` carries `#[serde(skip, default)]`, it is completely omitted
+/// from the generated shadow wire types and initialized directly via `Default::default()`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RuntimeCache {
+    reload_count: u32,
+}
+
 /// Current (v4) application configuration.
 ///
 /// Note for Python developers: `#[cfg_attr(feature = "schemars", derive(...))]` conditionally
@@ -147,6 +157,8 @@ pub struct AppConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     plugins: Vec<String>,
     channel: UpdateChannel,
+    #[serde(skip, default)]
+    runtime_cache: RuntimeCache,
 }
 
 impl Default for AppConfig {
@@ -157,6 +169,7 @@ impl Default for AppConfig {
             telemetry: false,
             plugins: Vec::new(),
             channel: UpdateChannel::Stable,
+            runtime_cache: RuntimeCache::default(),
         }
     }
 }
@@ -228,6 +241,7 @@ impl From<AppConfigV3> for AppConfig {
             telemetry: v3.telemetry,
             plugins: v3.plugins,
             channel,
+            runtime_cache: RuntimeCache::default(),
         }
     }
 }
@@ -246,6 +260,7 @@ pub fn sample_config() -> AppConfig {
         telemetry: false,
         plugins: vec!["lsp".to_owned(), "git".to_owned(), "fmt".to_owned()],
         channel: UpdateChannel::Stable,
+        runtime_cache: RuntimeCache::default(),
     }
 }
 
@@ -397,15 +412,25 @@ fn main() {
         "omitted channel must default to Stable"
     );
 
-    let compact_json = serde_json::to_string(black_box(&partial_cfg)).expect("serialize compact v4 JSON");
+    let mut with_runtime_cache = partial_cfg.clone();
+    with_runtime_cache.runtime_cache.reload_count = 7;
+    let compact_json =
+        serde_json::to_string(black_box(&with_runtime_cache)).expect("serialize compact v4 JSON");
     assert!(
-        !compact_json.contains("\"telemetry\"") && !compact_json.contains("\"plugins\""),
-        "default-valued telemetry and empty plugins must be omitted from serialized JSON: {compact_json}"
+        !compact_json.contains("\"telemetry\"")
+            && !compact_json.contains("\"plugins\"")
+            && !compact_json.contains("\"runtime_cache\""),
+        "default-valued telemetry, empty plugins, and skipped runtime_cache must be omitted: {compact_json}"
+    );
+    let roundtrip_compact =
+        serde_json::from_str::<AppConfig>(black_box(&compact_json)).expect("round-trip compact JSON");
+    assert_eq!(
+        roundtrip_compact, partial_cfg,
+        "compact v4 JSON must round-trip cleanly with runtime_cache reset to default"
     );
     assert_eq!(
-        serde_json::from_str::<AppConfig>(black_box(&compact_json)).expect("round-trip compact JSON"),
-        partial_cfg,
-        "compact v4 JSON must round-trip cleanly"
+        roundtrip_compact.runtime_cache.reload_count, 0,
+        "skipped runtime_cache must initialize to Default on deserialize"
     );
     let compact_toml = toml::to_string(black_box(&partial_cfg)).expect("serialize compact v4 TOML");
     assert_eq!(
@@ -426,8 +451,10 @@ fn main() {
         let schema = black_box(schemars::schema_for!(AppConfig));
         let schema_json = serde_json::to_string(black_box(&schema)).expect("serialize JSON Schema");
         assert!(
-            schema_json.contains("oneOf") && schema_json.contains("schema_version"),
-            "generated JSON Schema must describe versioned oneOf union"
+            schema_json.contains("oneOf")
+                && schema_json.contains("schema_version")
+                && !schema_json.contains("runtime_cache"),
+            "generated JSON Schema must describe versioned oneOf union and omit skipped runtime_cache"
         );
     }
 }
