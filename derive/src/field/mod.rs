@@ -932,10 +932,8 @@ pub fn generate_field_helper(
         (TokenStream::new(), TokenStream::new())
     };
 
-    let legacy_deprecation_warnings = codegen::emit_legacy_deprecation_warnings(
-        input.legacy_warnings.iter().chain(&dag_plan.legacy_warnings),
-        &spec.allow_attrs,
-    );
+    let legacy_deprecation_warnings =
+        codegen::emit_legacy_deprecation_warnings(&input.legacy_warnings, &spec.allow_attrs);
 
     let code = quote! {
         #(#cfgs)*

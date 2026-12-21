@@ -2,9 +2,7 @@ use quote::ToTokens as _;
 use std::collections::{HashMap, HashSet};
 use syn::{Error, Result, Type};
 
-use crate::parse::{
-    BackwardsCompatInput, ExplicitNext, LegacyAttrWarning, SerializeConvertMode, VersionEntry, VersionTag,
-};
+use crate::parse::{BackwardsCompatInput, ExplicitNext, SerializeConvertMode, VersionEntry, VersionTag};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code, reason = "debug and DAG introspection fields")]
@@ -78,8 +76,6 @@ pub struct DagPlan {
     pub serialize_wire_ty: Type,
     pub serialize_target_is_wire: bool,
     pub serialize_mode: SerializeConvertMode,
-    // LEGACY (deprecated): remove in 5.0
-    pub legacy_warnings: Vec<LegacyAttrWarning>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +189,6 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
             serialize_wire_ty: input.target_ty.clone(),
             serialize_target_is_wire: true,
             serialize_mode: SerializeConvertMode::Into,
-            legacy_warnings: Vec::new(),
         });
     }
 
@@ -311,26 +306,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         }
     }
 
-    // LEGACY (deprecated): remove in 5.0
-    let mut legacy_warnings: Vec<LegacyAttrWarning> = Vec::new();
-    let mut last_warned_row: Option<usize> = None;
-    let mut record_inheritance_warning = |i: usize, src_idx: usize, tag_span: proc_macro2::Span| {
-        if !input.deserialize {
-            return;
-        }
-        let row_i = row_ids.get(i).copied();
-        let row_src = row_ids.get(src_idx).copied();
-        if row_i != row_src && last_warned_row != row_i {
-            // LEGACY (deprecated): remove in 5.0
-            legacy_warnings.push(LegacyAttrWarning {
-                span: tag_span,
-                note: "deprecated: implicit duplicate-type transition inheritance across separate rows will be removed in 5.0; combine versions on one row with `|` (e.g. `1 | 2: Type => Target`) or specify an explicit `=>` transition",
-            });
-            last_warned_row = row_i;
-        }
-    };
-
-    // Guard against legacy duplicate-type inheritance jumping over an intermediate row of the
+    // Guard against duplicate-type transition inheritance jumping over an intermediate row of the
     // same type that defines a `with`/`try_with` migration function.
     let has_intermediate_with_fn = |from_idx: usize, to_idx: usize, ty: &Type, uncond_only: bool| {
         let from_row = row_ids.get(from_idx).copied();
@@ -342,6 +318,10 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         })
     };
 
+    // Separate rows sharing a wire type without an explicit `=>` or `#[migrate(...)]` inherit
+    // the transition target and converter from a matching row of the same type. This enables
+    // per-row attributes (such as `#[serialize]`, `#[cfg(...)]`, or unversioned `_`) without
+    // duplicating transitions.
     let mut transition_sources: Vec<usize> = (0..n).collect();
     for (i, v) in input.versions.iter().enumerate() {
         if v.explicit_next.is_none()
@@ -366,7 +346,6 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
                 if let Some(src_slot) = transition_sources.get_mut(i) {
                     *src_slot = src_idx;
                 }
-                record_inheritance_warning(i, src_idx, v.tag_span);
             } else if explicit_same_idx.is_none() {
                 let last_same_idx = if uncond_only {
                     last_uncond.get(&v.ty).copied().unwrap_or(i)
@@ -383,7 +362,6 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
                     if let Some(src_slot) = transition_sources.get_mut(i) {
                         *src_slot = last_same_idx;
                     }
-                    record_inheritance_warning(i, last_same_idx, v.tag_span);
                 }
             }
         }
@@ -552,7 +530,6 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         serialize_wire_ty,
         serialize_target_is_wire,
         serialize_mode: input.serialize_mode.clone(),
-        legacy_warnings,
     })
 }
 

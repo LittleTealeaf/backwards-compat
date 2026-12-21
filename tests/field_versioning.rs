@@ -327,10 +327,6 @@ where
         1: &'a str,
         2: Self,
     ))]
-    #[allow(
-        deprecated,
-        reason = "tests deprecated separate-row duplicate-type inheritance"
-    )]
     #[serde(borrow)]
     tag_str: &'a str,
 

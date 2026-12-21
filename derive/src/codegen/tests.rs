@@ -1832,9 +1832,38 @@ fn test_generic_cfg_arm_trait_deduplication_and_separation() {
 }
 
 #[test]
-fn test_emit_duplicate_type_inheritance_deprecation_warnings() {
-    // Separate-row duplicate-type inheritance combined with legacy #[fallible] and #[with(...)]
-    // emits unique __bc_deprecated_legacy_attr_{idx} items and forwards #[allow(deprecated)].
+fn test_separate_row_duplicate_type_inheritance_emits_no_deprecation_warning() {
+    // Separate-row duplicate-type inheritance with per-row attributes (`_`, `#[serialize]`,
+    // `#[cfg(...)]`) emits NO deprecation item.
+    let owned_shadow = format_ident!("TargetModelWire");
+    let borrowed_shadow = format_ident!("TargetModelBorrowedWire");
+    let shadow_info = ShadowWireInfo {
+        owned_ident: &owned_shadow,
+        borrowed_ident: &borrowed_shadow,
+        borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
+        construct_borrowed: quote!(TargetModelBorrowedWire {}),
+        is_unit_struct: false,
+        direct_internal_tag: false,
+    };
+    let separate_rows_input = parse_test_input(quote! {
+        versions(
+            _: ModelV1,
+            #[serialize]
+            1: ModelV1 => Self,
+            #[cfg(feature = "v2")]
+            2: ModelV1 => Self,
+            3: Self,
+        )
+    });
+    let separate_rows_gen =
+        generate_for_test(&separate_rows_input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
+    let separate_rows_rendered = separate_rows_gen.to_string();
+    assert!(!separate_rows_rendered.contains("__bc_deprecated_legacy_attr_"));
+    assert!(!separate_rows_rendered.contains("deprecated"));
+    syn::parse2::<syn::File>(separate_rows_gen).unwrap();
+
+    // Combining separate-row duplicate-type inheritance with legacy #[fallible] and #[with(...)]
+    // emits deprecation items ONLY for #[fallible] and #[with(...)], not for separate rows.
     let mut combined_input = parse_test_input(quote! {
         versions = [
             1: ModelV1,
@@ -1853,9 +1882,6 @@ fn test_emit_duplicate_type_inheritance_deprecation_warnings() {
     assert!(combined_rendered.contains(
         "# [deprecated (note = \"deprecated: use `#[migrate(with = fn_path)]` instead of `#[with(...)]`\")]"
     ));
-    assert!(combined_rendered.contains(
-        "# [deprecated (note = \"deprecated: implicit duplicate-type transition inheritance across separate rows will be removed in 5.0; combine versions on one row with `|` (e.g. `1 | 2: Type => Target`) or specify an explicit `=>` transition\")]"
-    ));
     assert_eq!(
         combined_rendered
             .matches("const fn __bc_deprecated_legacy_attr_0 ()")
@@ -1868,41 +1894,12 @@ fn test_emit_duplicate_type_inheritance_deprecation_warnings() {
             .count(),
         1
     );
-    assert_eq!(
-        combined_rendered
-            .matches("const fn __bc_deprecated_legacy_attr_2 ()")
-            .count(),
-        1
-    );
-    assert!(!combined_rendered.contains("__bc_deprecated_legacy_attr_3"));
+    assert!(!combined_rendered.contains("__bc_deprecated_legacy_attr_2"));
     assert!(
         combined_rendered
-            .contains("# [allow (deprecated)] const _ : () = __bc_deprecated_legacy_attr_2 () ;")
+            .contains("# [allow (deprecated)] const _ : () = __bc_deprecated_legacy_attr_1 () ;")
     );
     syn::parse2::<syn::File>(combined_gen).unwrap();
-
-    // Same-row `1 | 2: ModelV1 => Self` emits NO deprecation item.
-    let owned_shadow = format_ident!("TargetModelWire");
-    let borrowed_shadow = format_ident!("TargetModelBorrowedWire");
-    let shadow_info = ShadowWireInfo {
-        owned_ident: &owned_shadow,
-        borrowed_ident: &borrowed_shadow,
-        borrowed_ty_in_helper: quote!(TargetModelBorrowedWire<'__a>),
-        construct_borrowed: quote!(TargetModelBorrowedWire {}),
-        is_unit_struct: false,
-        direct_internal_tag: false,
-    };
-    let pipe_input = parse_test_input(quote! {
-        versions = [
-            1 | 2: ModelV1 => Self,
-            3: Self,
-        ]
-    });
-    let pipe_gen = generate_for_test(&pipe_input, SelfWireMode::Shadow(&shadow_info), None).unwrap();
-    let pipe_rendered = pipe_gen.to_string();
-    assert!(!pipe_rendered.contains("__bc_deprecated_legacy_attr_"));
-    assert!(!pipe_rendered.contains("deprecated"));
-    syn::parse2::<syn::File>(pipe_gen).unwrap();
 }
 
 #[test]

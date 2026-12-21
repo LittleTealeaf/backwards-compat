@@ -525,10 +525,8 @@ pub fn generate_backwards_compat(
     };
 
     let extra = extra_items.unwrap_or_default();
-    let legacy_deprecation_warnings = emit_legacy_deprecation_warnings(
-        input.legacy_warnings.iter().chain(&dag_plan.legacy_warnings),
-        &input.allow_attrs,
-    );
+    let legacy_deprecation_warnings =
+        emit_legacy_deprecation_warnings(&input.legacy_warnings, &input.allow_attrs);
 
     let current_version_expr = version_mode.tag_expr(&input.current_version);
     let serialize_version_expr = version_mode.tag_expr(&input.serialize_version);

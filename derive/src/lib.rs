@@ -289,9 +289,10 @@ fn clean_derive_attrs(attrs: &mut Vec<syn::Attribute>, strip_serialize: bool, st
 ///   transition jumping directly to another declared version by tag, by a matching declared type
 ///   (or the domain type itself), or directly to `Self` (including same-type `Self => Self`
 ///   normalization). Explicit `=>` transitions also support back-and-forth type reuse (e.g.
-///   `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`). Implicit duplicate-type transition inheritance
-///   across separate rows is deprecated in 4.x and will be removed in 5.0; prefer `|`-combined
-///   rows or explicit `=>` transitions.
+///   `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`). Multiple rows may also share the same wire type
+///   when individual versions need distinct per-row attributes (such as `_`, `#[serialize]`,
+///   `#[serializable]`, `#[cfg(...)]`, or `#[cold]`); rows without an explicit `=>` or
+///   `#[migrate(...)]` automatically inherit the transition from a matching row of the same type.
 /// - **`#[current]`**: Explicitly designates the active current schema version (required only when
 ///   it is not the last primary entry in `versions`).
 /// - **`#[cold]`**: Marks both deserialization/migration and serialization cold on a version entry

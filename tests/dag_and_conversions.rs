@@ -291,10 +291,6 @@ impl From<DupV1> for DupV2 {
         3: DupV2,
     )
 )]
-#[allow(
-    deprecated,
-    reason = "tests deprecated separate-row duplicate-type inheritance"
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequentialDupTarget {
     pub x: i32,
@@ -335,10 +331,6 @@ impl From<AltB> for AltA {
         2: AltB,
         3: AltA,
     )
-)]
-#[allow(
-    deprecated,
-    reason = "tests deprecated separate-row duplicate-type inheritance"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlternatingDupTarget {
@@ -741,10 +733,6 @@ pub struct InheritV2 {
         3: Self,
     )
 )]
-#[allow(
-    deprecated,
-    reason = "tests deprecated separate-row duplicate-type inheritance"
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardInheritTarget {
     pub summary: String,
@@ -774,10 +762,6 @@ impl From<InheritV2> for ForwardInheritTarget {
         _: InheritV2,
         3: Self,
     )
-)]
-#[allow(
-    deprecated,
-    reason = "tests deprecated separate-row duplicate-type inheritance"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReverseInheritTarget {
@@ -898,10 +882,6 @@ impl From<SharedV1> for SharedV2 {
         3: SharedV2,
         4: Self,
     )
-)]
-#[allow(
-    deprecated,
-    reason = "tests deprecated separate-row duplicate-type inheritance"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiRowTypeTarget {
@@ -1652,4 +1632,143 @@ fn test_bare_same_type_row_before_with_row() {
     // v3 is current and skips bare_prefix_step_2
     let from_v3: BareBeforeWith = serde_json::from_str(r#"{"version":3,"val":5}"#).unwrap();
     assert_eq!(from_v3, BareBeforeWith { val: 5 });
+}
+
+// ============================================================================
+// First-class separate-row duplicate-type inheritance with per-row attributes
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedRowWireA {
+    pub raw: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedRowWireC {
+    pub scaled: i32,
+}
+
+#[backwards_compat(
+    versions(
+        _: SharedRowWireA,
+        #[serialize]
+        1: SharedRowWireA => SharedRowWireC,
+        #[cfg(all())]
+        2: SharedRowWireA => SharedRowWireC,
+        #[cfg(any())]
+        99: SharedRowWireA => SharedRowWireC,
+        #[current]
+        3: SharedRowWireC,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeparateRowsPerAttrTarget {
+    pub scaled: i32,
+}
+
+impl From<SharedRowWireA> for SharedRowWireC {
+    fn from(a: SharedRowWireA) -> Self {
+        Self { scaled: a.raw * 2 }
+    }
+}
+
+impl From<SharedRowWireC> for SeparateRowsPerAttrTarget {
+    fn from(c: SharedRowWireC) -> Self {
+        Self { scaled: c.scaled }
+    }
+}
+
+impl From<&SeparateRowsPerAttrTarget> for SharedRowWireA {
+    fn from(target: &SeparateRowsPerAttrTarget) -> Self {
+        Self {
+            raw: target.scaled / 2,
+        }
+    }
+}
+
+#[test]
+fn test_separate_rows_shared_type_with_untagged_serialize_and_cfg() {
+    use backwards_compat::{BackwardsCompat, Migrated};
+
+    assert_eq!(SeparateRowsPerAttrTarget::CURRENT_VERSION, 3);
+    assert_eq!(SeparateRowsPerAttrTarget::SERIALIZE_VERSION, 1);
+
+    // Unversioned `_` inherits `=> SharedRowWireC` from `1`.
+    let from_untagged: Migrated<SeparateRowsPerAttrTarget> = serde_json::from_str(r#"{"raw":10}"#).unwrap();
+    assert_eq!(from_untagged.value, SeparateRowsPerAttrTarget { scaled: 20 });
+    assert_eq!(from_untagged.source_version, None);
+    assert!(from_untagged.was_migrated());
+
+    // Version 1 (`#[serialize]`) deserializes via `SharedRowWireA => SharedRowWireC`.
+    let from_v1: Migrated<SeparateRowsPerAttrTarget> =
+        serde_json::from_str(r#"{"version":1,"raw":10}"#).unwrap();
+    assert_eq!(from_v1.value, SeparateRowsPerAttrTarget { scaled: 20 });
+    assert_eq!(from_v1.source_version, Some(1));
+    assert!(from_v1.was_migrated());
+
+    // Active `#[cfg(all())]` version 2 also deserializes via `SharedRowWireA => SharedRowWireC`.
+    let from_v2: Migrated<SeparateRowsPerAttrTarget> =
+        serde_json::from_str(r#"{"version":2,"raw":10}"#).unwrap();
+    assert_eq!(from_v2.value, SeparateRowsPerAttrTarget { scaled: 20 });
+    assert_eq!(from_v2.source_version, Some(2));
+    assert!(from_v2.was_migrated());
+
+    // Disabled `#[cfg(any())]` version 99 is not compiled in.
+    serde_json::from_str::<SeparateRowsPerAttrTarget>(r#"{"version":99,"raw":10}"#).unwrap_err();
+
+    // Current version 3 deserializes directly from `SharedRowWireC`.
+    let from_v3: Migrated<SeparateRowsPerAttrTarget> =
+        serde_json::from_str(r#"{"version":3,"scaled":20}"#).unwrap();
+    assert_eq!(from_v3.value, SeparateRowsPerAttrTarget { scaled: 20 });
+    assert_eq!(from_v3.source_version, Some(3));
+    assert!(!from_v3.was_migrated());
+
+    // Default serialization emits version 1 (`#[serialize]`) using `SharedRowWireA`.
+    let serialized = serde_json::to_string(&SeparateRowsPerAttrTarget { scaled: 20 }).unwrap();
+    assert_eq!(serialized, r#"{"version":1,"raw":10}"#);
+}
+
+#[backwards_compat(
+    versions(
+        _: SharedRowWireA,
+        #[serialize]
+        2: SharedRowWireA => Self,
+        3: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntaggedAndSerializeSharedType {
+    pub raw: i32,
+}
+
+impl From<SharedRowWireA> for UntaggedAndSerializeSharedType {
+    fn from(a: SharedRowWireA) -> Self {
+        Self { raw: a.raw }
+    }
+}
+
+impl From<&UntaggedAndSerializeSharedType> for SharedRowWireA {
+    fn from(t: &UntaggedAndSerializeSharedType) -> Self {
+        Self { raw: t.raw }
+    }
+}
+
+#[test]
+fn test_untagged_and_serialize_separate_rows_to_self() {
+    use backwards_compat::BackwardsCompat;
+
+    assert_eq!(UntaggedAndSerializeSharedType::CURRENT_VERSION, 3);
+    assert_eq!(UntaggedAndSerializeSharedType::SERIALIZE_VERSION, 2);
+
+    let from_untagged: UntaggedAndSerializeSharedType = serde_json::from_str(r#"{"raw":7}"#).unwrap();
+    assert_eq!(from_untagged, UntaggedAndSerializeSharedType { raw: 7 });
+
+    let from_v2: UntaggedAndSerializeSharedType = serde_json::from_str(r#"{"version":2,"raw":7}"#).unwrap();
+    assert_eq!(from_v2, UntaggedAndSerializeSharedType { raw: 7 });
+
+    let from_v3: UntaggedAndSerializeSharedType = serde_json::from_str(r#"{"version":3,"raw":7}"#).unwrap();
+    assert_eq!(from_v3, UntaggedAndSerializeSharedType { raw: 7 });
+
+    let json = serde_json::to_string(&UntaggedAndSerializeSharedType { raw: 7 }).unwrap();
+    assert_eq!(json, r#"{"version":2,"raw":7}"#);
 }

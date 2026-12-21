@@ -338,7 +338,7 @@ Use `=> <target_version>`, `=> <TargetType>`, or `=> Self` to jump directly acro
 
 - **Type targets**: `=> TargetType` resolves to the declared version whose wire type matches `TargetType` (or the domain model itself).
 - **Same-type normalization (`Self => Self`)**: An earlier version can share `Self`'s layout and run an in-place fixup via `#[migrate(with = normalize)] 1: Self => Self`.
-- **Reused types & `|` aliases**: Combining tags that share the same wire type and transition path with `|` merges their deserialization arm and is preferred over separate rows. Explicit `=>` transitions also allow back-and-forth type reuse across non-adjacent rows (e.g., `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`). Implicit transition inheritance across separate rows with the same type is deprecated in 4.x and will be removed in 5.0.
+- **Reused types & `|` aliases**: Combining tags that share the same wire type and attributes with `|` is concise and merges their deserialization arm. When individual versions sharing a wire type need distinct per-row attributes (such as unversioned `_`, `#[serialize]`, `#[serializable]`, `#[cfg(...)]`, or `#[cold]`), declare them on separate rows—rows without an explicit `=>` or `#[migrate(...)]` automatically inherit the transition from a matching row of the same type, and identical deserialization arms are still merged. Explicit `=>` transitions also allow back-and-forth type reuse across non-adjacent rows (e.g., `1: TypeA => 2, 2: TypeB => 3, 3: TypeA`).
 
 ```rust
 use backwards_compat::backwards_compat;
@@ -1119,7 +1119,6 @@ Under the hood, `#[backwards_compat]` generates:
   - `#[fallible]` -> use `#[migrate(try_from)]`
   - `#[with(fn_path)]` -> use `#[migrate(with = fn_path)]`
   - `#[fallible] #[with(fn_path)]` -> use `#[migrate(try_with = fn_path)]`
-  - Implicit transition inheritance across separate rows sharing the same wire type -> combine on one row with `|` or specify explicit `=>` transitions
 - **3.x to 4.0**:
   - Concrete version keys on a type must be homogeneous (all integers or all strings; mixed integer/string keys are rejected at compile time).
   - `BackwardsCompat::TAG_FIELD` and `BackwardsCompat::CONTENT_FIELD` were replaced by `BackwardsCompat::TAGGING: Tagging`.

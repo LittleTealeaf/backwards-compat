@@ -1473,100 +1473,118 @@ fn test_dag_deserialize_false_allows_unconditional_before_cfg_gated_version() {
 }
 
 #[test]
-fn test_dag_duplicate_type_inheritance_deprecation_warnings() {
-    let expected_substr = "implicit duplicate-type transition inheritance across separate rows";
-
-    // Separate-row duplicate-type inheritance records a deprecation warning on the inheriting row.
-    for tokens in [
+fn test_dag_separate_row_duplicate_type_inheritance_first_class() {
+    // Separate rows sharing a wire type with distinct per-row attributes (`_`, `#[serialize]`,
+    // `#[cfg(...)]`) resolve cleanly as a first-class feature.
+    let plan = resolve_tokens(
         quote::quote! {
-            versions = [
-                1: V1,
-                2: V1,
-                3: V2,
-            ]
-        },
-        quote::quote! {
-            versions = [
-                _: V1,
-                1: V1 => Self,
-                2: Self,
-            ]
-        },
-        quote::quote! {
-            versions = [
-                1: V1 => V3,
-                2: V1,
-                3: V3,
-            ]
-        },
-    ] {
-        let plan = resolve_tokens(tokens, parse_quote!(Target)).unwrap();
-        assert_eq!(plan.legacy_warnings.len(), 1);
-        assert!(plan.legacy_warnings[0].note.contains(expected_substr));
-    }
-
-    // A pipe-combined row inheriting from a different separate row emits only ONE warning per row.
-    let pipe_inheriting_plan = resolve_tokens(
-        quote::quote! {
-            versions = [
-                1 | 2: V1,
-                3: V1 => Self,
-                4: Self,
-            ]
+            versions(
+                _: TestA,
+                #[serialize]
+                1: TestA => TestC,
+                #[cfg(feature = "v2")]
+                2: TestA => TestC,
+                3: TestC,
+            )
         },
         parse_quote!(Target),
     )
     .unwrap();
-    assert_eq!(pipe_inheriting_plan.legacy_warnings.len(), 1);
-    assert!(
-        pipe_inheriting_plan.legacy_warnings[0]
-            .note
-            .contains(expected_substr)
+    assert_eq!(plan.paths.len(), 4);
+    assert_eq!(
+        step_pairs(&plan.paths[0]),
+        vec![
+            ("TestA".into(), "TestC".into()),
+            ("TestC".into(), "Target".into()),
+        ]
     );
+    assert!(plan.paths[0].cfg.is_none());
+    assert_eq!(
+        step_pairs(&plan.paths[1]),
+        vec![
+            ("TestA".into(), "TestC".into()),
+            ("TestC".into(), "Target".into()),
+        ]
+    );
+    assert!(plan.paths[1].cfg.is_none());
+    assert_eq!(
+        step_pairs(&plan.paths[2]),
+        vec![
+            ("TestA".into(), "TestC".into()),
+            ("TestC".into(), "Target".into()),
+        ]
+    );
+    assert_eq!(
+        plan.paths[2].cfg.as_ref().map(ToString::to_string).as_deref(),
+        Some("feature = \"v2\"")
+    );
+    assert_eq!(
+        step_pairs(&plan.paths[3]),
+        vec![("TestC".into(), "Target".into())]
+    );
+    assert_eq!(
+        quote::ToTokens::to_token_stream(&plan.serialize_wire_ty).to_string(),
+        "TestA"
+    );
+    assert!(!plan.serialize_target_is_wire);
 
-    // Same-row pipe-combined entries record ZERO warnings.
-    for tokens in [
+    // Both `_` and `#[cfg(...)]` rows can omit `=>` and inherit the transition from `1`.
+    let inherited_cfg_plan = resolve_tokens(
         quote::quote! {
-            versions = [
-                1 | 2: V1,
-                3: Self,
-            ]
+            versions(
+                _: TestA,
+                #[serialize]
+                1: TestA => TestC,
+                #[cfg(feature = "v2")]
+                2: TestA,
+                3: TestC,
+            )
         },
-        quote::quote! {
-            versions = [
-                _ | 1: V1,
-                2: Self,
+        parse_quote!(Target),
+    )
+    .unwrap();
+    for path in inherited_cfg_plan.paths.iter().take(3) {
+        assert_eq!(
+            step_pairs(path),
+            vec![
+                ("TestA".into(), "TestC".into()),
+                ("TestC".into(), "Target".into()),
             ]
-        },
-        quote::quote! {
-            versions = [
-                1 | 2: V1 => Self,
-                3: Self,
-            ]
-        },
-    ] {
-        let plan = resolve_tokens(tokens, parse_quote!(Target)).unwrap();
-        assert!(
-            plan.legacy_warnings.is_empty(),
-            "same-row pipe-combined entries should not emit deprecation warnings, got: {:?}",
-            plan.legacy_warnings
         );
     }
+    assert!(inherited_cfg_plan.paths[0].cfg.is_none());
+    assert!(inherited_cfg_plan.paths[1].cfg.is_none());
+    assert_eq!(
+        inherited_cfg_plan.paths[2]
+            .cfg
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("feature = \"v2\"")
+    );
 
-    // `deserialize = false` records ZERO warnings even with separate-row duplicate types.
-    let ser_only_plan = resolve_tokens(
+    // Unversioned `_` inheriting `=> Self` from a `#[serialize]` row of the same type.
+    let unversioned_serialize_plan = resolve_tokens(
         quote::quote! {
-            deserialize = false,
-            versions = [
-                #[serializable] 1: V1,
-                #[serializable] 2: V1,
-                3: V2,
-            ]
+            versions(
+                _: SerializedGameConfig,
+                #[serialize]
+                2: SerializedGameConfig => Self,
+                3: Self,
+            )
         },
-        parse_quote!(Target),
+        parse_quote!(GameConfig),
     )
     .unwrap();
-    assert!(ser_only_plan.legacy_warnings.is_empty());
+    assert_eq!(
+        step_pairs(&unversioned_serialize_plan.paths[0]),
+        vec![("SerializedGameConfig".into(), "GameConfig".into())]
+    );
+    assert_eq!(
+        step_pairs(&unversioned_serialize_plan.paths[1]),
+        vec![("SerializedGameConfig".into(), "GameConfig".into())]
+    );
+    assert!(unversioned_serialize_plan.paths[2].steps.is_empty());
 }
 
 #[test]
@@ -1585,7 +1603,6 @@ fn test_dag_explicit_back_and_forth_type_migrations() {
         parse_quote!(Target),
     )
     .unwrap();
-    assert!(plan1.legacy_warnings.is_empty());
     assert_eq!(plan1.paths.len(), 3);
 
     assert_eq!(
@@ -1664,7 +1681,6 @@ fn test_dag_explicit_back_and_forth_type_migrations() {
         parse_quote!(Target),
     )
     .unwrap();
-    assert!(plan2.legacy_warnings.is_empty());
     assert_eq!(
         step_pairs(&plan2.paths[0]),
         vec![
@@ -1698,7 +1714,6 @@ fn test_dag_explicit_back_and_forth_type_migrations() {
         parse_quote!(Target),
     )
     .unwrap();
-    assert!(plan3.legacy_warnings.is_empty());
     assert_eq!(
         step_pairs(&plan3.paths[0]),
         vec![
@@ -1739,7 +1754,6 @@ fn test_dag_same_type_self_sequential_chain() {
     )
     .unwrap();
 
-    assert!(plan.legacy_warnings.is_empty());
     assert_eq!(plan.paths.len(), 3);
 
     assert_eq!(
@@ -1778,7 +1792,6 @@ fn test_dag_same_type_explicit_tag_and_direct_self() {
     )
     .unwrap();
 
-    assert!(plan_tag.legacy_warnings.is_empty());
     assert_eq!(
         step_pairs(&plan_tag.paths[0]),
         vec![
@@ -1808,7 +1821,6 @@ fn test_dag_same_type_explicit_tag_and_direct_self() {
     )
     .unwrap();
 
-    assert!(plan_direct.legacy_warnings.is_empty());
     assert_eq!(
         step_pairs(&plan_direct.paths[0]),
         vec![("Target".into(), "Target".into())]
@@ -1835,7 +1847,6 @@ fn test_dag_same_type_intermediate_v1_chain() {
     )
     .unwrap();
 
-    assert!(plan.legacy_warnings.is_empty());
     assert_eq!(
         step_pairs(&plan.paths[0]),
         vec![
@@ -1869,7 +1880,6 @@ fn test_dag_same_type_pipe_alias_runs_once() {
     )
     .unwrap();
 
-    assert!(plan.legacy_warnings.is_empty());
     assert_eq!(plan.paths.len(), 3);
     for idx in [0, 1] {
         assert_eq!(
@@ -1895,7 +1905,6 @@ fn test_dag_bare_same_type_row_does_not_skip_intermediate_with_fn() {
     )
     .unwrap();
 
-    assert!(plan.legacy_warnings.is_empty());
     assert_eq!(
         step_pairs(&plan.paths[0]),
         vec![("Target".into(), "Target".into())]
