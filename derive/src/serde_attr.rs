@@ -82,6 +82,10 @@ pub enum SerdeShimKind {
 /// Result of directionally splitting attributes for `__<T>ShadowWire` (deserialize) and
 /// `__<T>BorrowedWire` (serialize).
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent directional serde attribute flags"
+)]
 pub struct SplitSerdeAttrs {
     /// Attributes forwarded to `__<T>ShadowWire`.
     pub de_attrs: Vec<syn::Attribute>,
@@ -94,10 +98,26 @@ pub struct SplitSerdeAttrs {
     pub skip_ser: bool,
     /// `true` if `skip` or `skip_deserializing` is present.
     pub skip_de: bool,
+    /// `true` if `#[serde(default)]` or `#[serde(default = "...")]` is present.
+    pub has_default: bool,
+    /// Function path from `#[serde(default = "...")]`, if specified.
+    pub default_path: Option<syn::LitStr>,
+    /// `true` if `deserialize_with` or `with` (when not `skip_de`) is present.
+    pub has_de_with: bool,
     /// Extracted `skip_serializing_if = "path"` literal (omitted when `skip_ser` is set).
     pub skip_serializing_if: Option<syn::LitStr>,
     /// Extracted `serialize_with` or `with` shim specification (omitted when `skip_ser` is set).
     pub ser_with: Option<SerdeShimKind>,
+}
+
+impl SplitSerdeAttrs {
+    /// Returns `true` if the field or variant is unconditionally skipped for both serialization
+    /// and deserialization (e.g. `#[serde(skip)]`, or both `skip_serializing` and
+    /// `skip_deserializing`).
+    #[must_use]
+    pub const fn is_fully_skipped(&self) -> bool {
+        self.skip_ser && self.skip_de
+    }
 }
 
 /// Parses all comma-separated `syn::Meta` entries inside a single `#[serde(...)]` attribute.
@@ -364,10 +384,13 @@ fn classify_serde_meta(
         // calling `(#default_path)()`. On fields, preserve `default = "path"` verbatim.
         "default" => match &meta {
             syn::Meta::Path(_) => {
+                result.has_default = true;
                 de_items.push(quote!(#meta));
             }
             syn::Meta::NameValue(nv) => {
-                let _ = extract_lit_str(nv)?;
+                let lit = extract_lit_str(nv)?;
+                result.has_default = true;
+                result.default_path = Some(lit);
                 if level.is_container() {
                     de_items.push(quote!(default));
                 } else {
@@ -383,12 +406,17 @@ fn classify_serde_meta(
         },
 
         // Other deserialize-only attributes.
+        "deserialize_with" => {
+            if !result.skip_de {
+                result.has_de_with = true;
+            }
+            de_items.push(quote!(#meta));
+        }
         "alias"
         | "deny_unknown_fields"
         | "from"
         | "try_from"
         | "skip_deserializing"
-        | "deserialize_with"
         | "borrow"
         | "other"
         | "expecting"
@@ -495,6 +523,7 @@ fn classify_serde_meta(
             if let syn::Meta::NameValue(ref nv) = meta {
                 let lit = extract_lit_str(nv)?;
                 if !result.skip_de {
+                    result.has_de_with = true;
                     let de_path = format!("{}::deserialize", lit.value());
                     let de_lit = syn::LitStr::new(&de_path, lit.span());
                     de_items.push(quote!(deserialize_with = #de_lit));

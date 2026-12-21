@@ -1161,3 +1161,254 @@ fn enum_untagged_and_identifier_attrs() {
         "field_identifier should capture unknown field"
     );
 }
+
+// =========================================================================
+// 10. Complete #[serde(skip)] field omission from shadow wire types
+// =========================================================================
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NonSerdeDefault(u32);
+
+#[derive(Debug, PartialEq, Eq)]
+struct NonSerdeNoDefault(u32);
+
+const fn custom_skipped_default() -> NonSerdeNoDefault {
+    NonSerdeNoDefault(77)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(versions(1: Self))]
+struct StructWithCompleteSkips {
+    id: u32,
+    #[serde(skip)]
+    cache: NonSerdeDefault,
+    #[serde(skip, default = "custom_skipped_default")]
+    custom: NonSerdeNoDefault,
+    #[serde(skip_serializing, skip_deserializing)]
+    both_dirs: NonSerdeDefault,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(versions(1: Self))]
+struct AllFieldsSkippedInternal {
+    #[serde(skip)]
+    cache: NonSerdeDefault,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(content = "data", versions(1: Self))]
+struct AllFieldsSkippedAdjacent {
+    #[serde(skip)]
+    cache: NonSerdeDefault,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(deserialize = false, versions(1: Self))]
+struct SerOnlyWithNonDefaultSkipped {
+    id: u32,
+    #[serde(skip)]
+    handle: NonSerdeNoDefault,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(versions(1: Self))]
+#[serde(default)]
+struct ContainerDefaultWithSkipped {
+    id: u32,
+    #[serde(skip)]
+    from_container_default: NonSerdeNoDefault,
+}
+
+impl Default for ContainerDefaultWithSkipped {
+    fn default() -> Self {
+        Self {
+            id: 10,
+            from_container_default: NonSerdeNoDefault(99),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(content = "data", versions(1: Self))]
+struct Tuple3WithSkip(u32, #[serde(skip)] NonSerdeDefault, u64);
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(content = "data", versions(1: Self))]
+struct Tuple2WithSkip(u32, #[serde(skip)] NonSerdeDefault);
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(content = "data", versions(1: Self))]
+enum EnumWithSkippedFields {
+    Named {
+        id: u32,
+        #[serde(skip)]
+        cache: NonSerdeDefault,
+        #[serde(skip, default = "custom_skipped_default")]
+        custom: NonSerdeNoDefault,
+    },
+    Tuple3(u32, #[serde(skip)] NonSerdeDefault, u64),
+    Tuple2(u32, #[serde(skip)] NonSerdeDefault),
+    SingleSkipped(#[serde(skip, default = "custom_skipped_default")] NonSerdeNoDefault),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[backwards_compat(versions(1: Self))]
+struct GenericWithOnlySkippedUse<T> {
+    id: u32,
+    #[serde(skip)]
+    marker: core::marker::PhantomData<T>,
+}
+
+#[test]
+fn complete_serde_skip_omission_structs_tuples_enums_and_generics() {
+    // 1. Named struct with #[serde(skip)], #[serde(skip, default = "...")], and both directional skips
+    let s = StructWithCompleteSkips {
+        id: 5,
+        cache: NonSerdeDefault(123),
+        custom: NonSerdeNoDefault(456),
+        both_dirs: NonSerdeDefault(789),
+    };
+    let s_json = serde_json::to_string(&s).expect("serialize StructWithCompleteSkips");
+    assert_eq!(
+        s_json, r#"{"version":1,"id":5}"#,
+        "skipped fields must not be serialized"
+    );
+    let s_de: StructWithCompleteSkips =
+        serde_json::from_str(&s_json).expect("deserialize StructWithCompleteSkips");
+    assert_eq!(
+        s_de,
+        StructWithCompleteSkips {
+            id: 5,
+            cache: NonSerdeDefault(0),
+            custom: NonSerdeNoDefault(77),
+            both_dirs: NonSerdeDefault(0),
+        }
+    );
+
+    // 2. All fields skipped (internal + adjacent)
+    let all_int = AllFieldsSkippedInternal {
+        cache: NonSerdeDefault(42),
+    };
+    let all_int_json = serde_json::to_string(&all_int).expect("ser AllFieldsSkippedInternal");
+    assert_eq!(all_int_json, r#"{"version":1}"#);
+    assert_eq!(
+        serde_json::from_str::<AllFieldsSkippedInternal>(&all_int_json).expect("de AllFieldsSkippedInternal"),
+        AllFieldsSkippedInternal {
+            cache: NonSerdeDefault(0),
+        }
+    );
+
+    let all_adj = AllFieldsSkippedAdjacent {
+        cache: NonSerdeDefault(42),
+    };
+    let all_adj_json = serde_json::to_string(&all_adj).expect("ser AllFieldsSkippedAdjacent");
+    assert_eq!(all_adj_json, r#"{"version":1,"data":{}}"#);
+    assert_eq!(
+        serde_json::from_str::<AllFieldsSkippedAdjacent>(&all_adj_json).expect("de AllFieldsSkippedAdjacent"),
+        AllFieldsSkippedAdjacent {
+            cache: NonSerdeDefault(0),
+        }
+    );
+
+    // 3. deserialize = false with non-Default, non-Serde skipped field
+    let ser_only = SerOnlyWithNonDefaultSkipped {
+        id: 8,
+        handle: NonSerdeNoDefault(999),
+    };
+    assert_eq!(
+        serde_json::to_string(&ser_only).expect("ser SerOnlyWithNonDefaultSkipped"),
+        r#"{"version":1,"id":8}"#
+    );
+
+    // 4. Container #[serde(default)] preserves container-default value for skipped field
+    let cd: ContainerDefaultWithSkipped =
+        serde_json::from_str(r#"{"version":1,"id":3}"#).expect("de ContainerDefaultWithSkipped");
+    assert_eq!(
+        cd,
+        ContainerDefaultWithSkipped {
+            id: 3,
+            from_container_default: NonSerdeNoDefault(99),
+        }
+    );
+    assert_eq!(
+        serde_json::to_string(&cd).expect("ser ContainerDefaultWithSkipped"),
+        r#"{"version":1,"id":3}"#
+    );
+
+    // 5. Tuple structs preserve Style::Tuple wire format ([1, 2] and [1], not scalar 1)
+    let t3 = Tuple3WithSkip(1, NonSerdeDefault(99), 2);
+    let t3_json = serde_json::to_string(&t3).expect("ser Tuple3WithSkip");
+    assert_eq!(t3_json, r#"{"version":1,"data":[1,2]}"#);
+    assert_eq!(
+        serde_json::from_str::<Tuple3WithSkip>(&t3_json).expect("de Tuple3WithSkip"),
+        Tuple3WithSkip(1, NonSerdeDefault(0), 2)
+    );
+
+    let t2 = Tuple2WithSkip(1, NonSerdeDefault(99));
+    let t2_json = serde_json::to_string(&t2).expect("ser Tuple2WithSkip");
+    assert_eq!(
+        t2_json, r#"{"version":1,"data":[1]}"#,
+        "2-field tuple struct with 1 skipped field must remain a 1-element JSON array"
+    );
+    assert_eq!(
+        serde_json::from_str::<Tuple2WithSkip>(&t2_json).expect("de Tuple2WithSkip"),
+        Tuple2WithSkip(1, NonSerdeDefault(0))
+    );
+
+    // 6. Enum variants with skipped fields
+    let e_named = EnumWithSkippedFields::Named {
+        id: 4,
+        cache: NonSerdeDefault(5),
+        custom: NonSerdeNoDefault(6),
+    };
+    let e_named_json = serde_json::to_string(&e_named).expect("ser Named");
+    assert_eq!(e_named_json, r#"{"version":1,"data":{"Named":{"id":4}}}"#);
+    assert_eq!(
+        serde_json::from_str::<EnumWithSkippedFields>(&e_named_json).expect("de Named"),
+        EnumWithSkippedFields::Named {
+            id: 4,
+            cache: NonSerdeDefault(0),
+            custom: NonSerdeNoDefault(77),
+        }
+    );
+
+    let e_t3 = EnumWithSkippedFields::Tuple3(10, NonSerdeDefault(5), 20);
+    let e_t3_json = serde_json::to_string(&e_t3).expect("ser Tuple3");
+    assert_eq!(e_t3_json, r#"{"version":1,"data":{"Tuple3":[10,20]}}"#);
+    assert_eq!(
+        serde_json::from_str::<EnumWithSkippedFields>(&e_t3_json).expect("de Tuple3"),
+        EnumWithSkippedFields::Tuple3(10, NonSerdeDefault(0), 20)
+    );
+
+    let e_t2 = EnumWithSkippedFields::Tuple2(10, NonSerdeDefault(5));
+    let e_t2_json = serde_json::to_string(&e_t2).expect("ser Tuple2");
+    assert_eq!(e_t2_json, r#"{"version":1,"data":{"Tuple2":[10]}}"#);
+    assert_eq!(
+        serde_json::from_str::<EnumWithSkippedFields>(&e_t2_json).expect("de Tuple2"),
+        EnumWithSkippedFields::Tuple2(10, NonSerdeDefault(0))
+    );
+
+    let e_single = EnumWithSkippedFields::SingleSkipped(NonSerdeNoDefault(5));
+    let e_single_json = serde_json::to_string(&e_single).expect("ser SingleSkipped");
+    assert_eq!(
+        e_single_json, r#"{"version":1,"data":"SingleSkipped"}"#,
+        "1-field tuple variant with skipped field must serialize as a unit variant"
+    );
+    assert_eq!(
+        serde_json::from_str::<EnumWithSkippedFields>(&e_single_json).expect("de SingleSkipped"),
+        EnumWithSkippedFields::SingleSkipped(NonSerdeNoDefault(77))
+    );
+
+    // 7. Generic named struct with orphaned type param handled by synthetic PhantomData
+    let g: GenericWithOnlySkippedUse<NonSerdeNoDefault> = GenericWithOnlySkippedUse {
+        id: 11,
+        marker: core::marker::PhantomData,
+    };
+    let g_json = serde_json::to_string(&g).expect("ser GenericWithOnlySkippedUse");
+    assert_eq!(g_json, r#"{"version":1,"id":11}"#);
+    assert_eq!(
+        serde_json::from_str::<GenericWithOnlySkippedUse<NonSerdeNoDefault>>(&g_json)
+            .expect("de GenericWithOnlySkippedUse"),
+        g
+    );
+}

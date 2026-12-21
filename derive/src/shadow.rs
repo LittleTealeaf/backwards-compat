@@ -325,30 +325,263 @@ fn extract_cfg_attrs(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
         .collect()
 }
 
-/// Builds an expression moving all fields of a struct value (`val_ident`) into `shadow_ident`.
+/// Returns `true` if `attrs` contains at least one `#[cfg(...)]` attribute.
+fn has_cfg_attr(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("cfg"))
+}
+
+/// Produces the initializer expression for an omitted `#[serde(skip)]` field inside
+/// `From<__ShadowWire> for Target`.
+fn skipped_field_init_expr(f_split: &SplitSerdeAttrs) -> syn::Result<TokenStream> {
+    if let Some(ref default_lit) = f_split.default_path {
+        let path: syn::ExprPath = default_lit.parse()?;
+        Ok(quote!((#path)()))
+    } else {
+        Ok(quote!(::core::default::Default::default()))
+    }
+}
+
+/// Checks whether removing skipped fields leaves any container type or lifetime parameter
+/// unreferenced in the unconditionally-present kept fields, and if so returns a zero-sized
+/// `PhantomData` field type that uses all orphaned parameters without imposing trait bounds.
+fn orphaned_generic_phantom_ty(
+    generics: &syn::Generics,
+    kept_field_types: &[(&syn::Type, bool)],
+) -> Option<TokenStream> {
+    if generics.params.is_empty() {
+        return None;
+    }
+
+    let mut used_idents = HashSet::new();
+    let mut used_lifetimes = HashSet::new();
+    for &(ty, has_cfg) in kept_field_types {
+        if !has_cfg {
+            collect_token_refs(quote!(#ty), &mut used_idents, &mut used_lifetimes);
+        }
+    }
+
+    let mut phantom_elems: Vec<TokenStream> = Vec::new();
+    for param in &generics.params {
+        match param {
+            syn::GenericParam::Lifetime(lp) => {
+                let lt = &lp.lifetime;
+                if !used_lifetimes.contains(&lt.ident.to_string()) {
+                    phantom_elems.push(quote!(&#lt ()));
+                }
+            }
+            syn::GenericParam::Type(tp) => {
+                let ident = &tp.ident;
+                if !used_idents.contains(&ident.to_string()) {
+                    phantom_elems.push(quote!(*const #ident));
+                }
+            }
+            // Rust permits unused `const` generic parameters on structs and enums without PhantomData.
+            syn::GenericParam::Const(_) => {}
+        }
+    }
+
+    if phantom_elems.is_empty() {
+        None
+    } else {
+        Some(quote!(::core::marker::PhantomData<fn() -> (#(#phantom_elems,)*)>))
+    }
+}
+
+/// Picks a collision-free identifier for a synthetic `PhantomData` field on a named shadow struct.
+fn unique_phantom_ident(named: &syn::FieldsNamed) -> syn::Ident {
+    let call_site = proc_macro2::Span::call_site();
+    let mut name = String::from("__bc_phantom");
+    while named
+        .named
+        .iter()
+        .any(|f| f.ident.as_ref().is_some_and(|id| id == name.as_str()))
+    {
+        name.push('_');
+    }
+    format_ident!("{name}", span = call_site)
+}
+
+/// Determines which struct fields can be completely omitted from `__<T>ShadowWire` (`for_de = true`)
+/// or `__<T>BorrowedWire` (`for_de = false`) while preserving exact Serde wire format and semantics.
+fn compute_struct_field_omissions(
+    fields: &syn::Fields,
+    field_splits: &[SplitSerdeAttrs],
+    container_info: &ContainerSerdeInfo,
+    generics: &syn::Generics,
+    for_de: bool,
+) -> Vec<bool> {
+    if for_de && (container_info.from_ty.is_some() || container_info.try_from_ty.is_some()) {
+        return vec![false; field_splits.len()];
+    }
+
+    let mut omitted: Vec<bool> = field_splits
+        .iter()
+        .map(|f_split| {
+            f_split.is_fully_skipped() && (!for_de || !container_info.has_default || f_split.has_default)
+        })
+        .collect();
+
+    if !omitted.iter().any(|&o| o) {
+        return omitted;
+    }
+
+    if let syn::Fields::Unnamed(unnamed) = fields {
+        let total = unnamed.unnamed.len();
+        let kept = omitted.iter().filter(|&&o| !o).count();
+
+        // Preserve Serde's syntactic Style classification for non-transparent tuple structs:
+        // - 1-field tuple struct is `Style::Newtype`; omitting its only field would turn it into `()`.
+        // - >=2-field tuple struct is `Style::Tuple`; omitting down to 1 field would turn it into
+        //   `Style::Newtype`, changing `[x]` to `x` on the wire.
+        if !container_info.is_transparent && ((total == 1 && kept == 0) || (total >= 2 && kept == 1)) {
+            omitted.fill(false);
+            return omitted;
+        }
+
+        // Tuple structs cannot carry a synthetic named `PhantomData` field, so keep skipped fields
+        // if omitting them would orphan any container type or lifetime parameter (E0392).
+        if !generics.params.is_empty() {
+            let kept_types: Vec<(&syn::Type, bool)> = unnamed
+                .unnamed
+                .iter()
+                .zip(&omitted)
+                .filter_map(|(f, &is_omitted)| (!is_omitted).then_some((&f.ty, has_cfg_attr(&f.attrs))))
+                .collect();
+            if orphaned_generic_phantom_ty(generics, &kept_types).is_some() {
+                omitted.fill(false);
+            }
+        }
+    }
+
+    omitted
+}
+
+/// Returns `true` when a 1-field tuple enum variant has its sole field omitted, collapsing to a
+/// unit variant in the shadow enum (matching `serde_derive`'s `effective_style`).
+fn is_unnamed_variant_collapsed_to_unit(variant: &syn::Variant, omitted: &[bool]) -> bool {
+    matches!(
+        &variant.fields,
+        syn::Fields::Unnamed(u) if u.unnamed.len() == 1 && omitted.first().copied().unwrap_or(false)
+    )
+}
+
+/// Determines which enum-variant fields can be completely omitted from `__<T>ShadowWire`
+/// (`for_de = true`) or `__<T>BorrowedWire` (`for_de = false`).
+fn compute_enum_field_omissions(
+    item_enum: &syn::ItemEnum,
+    variant_splits: &[SplitSerdeAttrs],
+    variant_field_splits: &[Vec<SplitSerdeAttrs>],
+    container_info: &ContainerSerdeInfo,
+    for_de: bool,
+) -> Vec<Vec<bool>> {
+    if for_de && (container_info.from_ty.is_some() || container_info.try_from_ty.is_some()) {
+        return variant_field_splits
+            .iter()
+            .map(|fs| vec![false; fs.len()])
+            .collect();
+    }
+
+    let mut omitted: Vec<Vec<bool>> = item_enum
+        .variants
+        .iter()
+        .zip(variant_splits)
+        .zip(variant_field_splits)
+        .map(|((variant, v_split), f_splits)| {
+            // Variant-level custom `serialize_with` / `deserialize_with` / `with` receives all
+            // variant fields directly, so do not omit fields on that variant.
+            if (for_de && v_split.has_de_with) || (!for_de && v_split.ser_with.is_some()) {
+                return vec![false; f_splits.len()];
+            }
+
+            let mut mask: Vec<bool> = f_splits
+                .iter()
+                .map(|f_split| {
+                    f_split.is_fully_skipped()
+                        && (!for_de || !container_info.has_default || f_split.has_default)
+                })
+                .collect();
+
+            if let syn::Fields::Unnamed(unnamed) = &variant.fields {
+                let total = unnamed.unnamed.len();
+                let kept = mask.iter().filter(|&&o| !o).count();
+                // Do not turn a multi-field tuple variant into a 1-field newtype variant,
+                // and do not collapse a 1-field tuple variant whose sole field is #[cfg]-gated.
+                if (total >= 2 && kept == 1)
+                    || (total == 1
+                        && kept == 0
+                        && unnamed.unnamed.first().is_some_and(|f| has_cfg_attr(&f.attrs)))
+                {
+                    mask.fill(false);
+                }
+            }
+
+            mask
+        })
+        .collect();
+
+    if !item_enum.generics.params.is_empty() && omitted.iter().flatten().any(|&o| o) {
+        let mut kept_types: Vec<(&syn::Type, bool)> = Vec::new();
+        for (variant, v_omitted) in item_enum.variants.iter().zip(&omitted) {
+            let v_has_cfg = has_cfg_attr(&variant.attrs);
+            for (field, &is_omitted) in variant.fields.iter().zip(v_omitted) {
+                if !is_omitted {
+                    kept_types.push((&field.ty, v_has_cfg || has_cfg_attr(&field.attrs)));
+                }
+            }
+        }
+        // Enums cannot carry a synthetic top-level `PhantomData` field without adding a variant,
+        // so fall back to keeping skipped fields if omitting them would orphan a generic param.
+        if orphaned_generic_phantom_ty(&item_enum.generics, &kept_types).is_some() {
+            for mask in &mut omitted {
+                mask.fill(false);
+            }
+        }
+    }
+
+    omitted
+}
+
+/// Builds an expression moving kept fields of a struct value (`val_ident`) into `shadow_ident`.
 fn move_struct_target_to_shadow(
     item_struct: &syn::ItemStruct,
     shadow_ident: &syn::Ident,
     val_ident: &syn::Ident,
+    omitted_de: &[bool],
+    phantom_ident: Option<&syn::Ident>,
 ) -> TokenStream {
     match &item_struct.fields {
         syn::Fields::Named(named) => {
-            let entries = named.named.iter().map(|f| {
-                let f_ident = f
-                    .ident
-                    .as_ref()
-                    .expect("named struct field must have an identifier");
-                let cfg_attrs = extract_cfg_attrs(&f.attrs);
-                quote! { #(#cfg_attrs)* #f_ident: #val_ident.#f_ident }
-            });
+            let mut entries: Vec<TokenStream> = named
+                .named
+                .iter()
+                .zip(omitted_de)
+                .filter(|&(_, &is_omitted)| !is_omitted)
+                .map(|(f, _)| {
+                    let f_ident = f
+                        .ident
+                        .as_ref()
+                        .expect("named struct field must have an identifier");
+                    let cfg_attrs = extract_cfg_attrs(&f.attrs);
+                    quote! { #(#cfg_attrs)* #f_ident: #val_ident.#f_ident }
+                })
+                .collect();
+            if let Some(p_ident) = phantom_ident {
+                entries.push(quote! { #p_ident: ::core::marker::PhantomData });
+            }
             quote! { #shadow_ident { #(#entries,)* } }
         }
         syn::Fields::Unnamed(unnamed) => {
-            let entries = unnamed.unnamed.iter().enumerate().map(|(i, f)| {
-                let idx = syn::Index::from(i);
-                let cfg_attrs = extract_cfg_attrs(&f.attrs);
-                quote! { #(#cfg_attrs)* #val_ident.#idx }
-            });
+            let entries = unnamed
+                .unnamed
+                .iter()
+                .enumerate()
+                .zip(omitted_de)
+                .filter(|&(_, &is_omitted)| !is_omitted)
+                .map(|((i, f), _)| {
+                    let idx = syn::Index::from(i);
+                    let cfg_attrs = extract_cfg_attrs(&f.attrs);
+                    quote! { #(#cfg_attrs)* #val_ident.#idx }
+                });
             quote! { #shadow_ident ( #(#entries,)* ) }
         }
         syn::Fields::Unit => quote! { #shadow_ident },
@@ -361,12 +594,13 @@ fn move_enum_target_to_shadow(
     target_ident: &syn::Ident,
     shadow_ident: &syn::Ident,
     val_ident: &syn::Ident,
+    omitted_de: &[Vec<bool>],
 ) -> TokenStream {
     if item_enum.variants.is_empty() {
         return quote! { match #val_ident {} };
     }
     let call_site = proc_macro2::Span::call_site();
-    let arms = item_enum.variants.iter().map(|variant| {
+    let arms = item_enum.variants.iter().zip(omitted_de).map(|(variant, v_omitted)| {
         let v_ident = &variant.ident;
         let v_cfg = extract_cfg_attrs(&variant.attrs);
         match &variant.fields {
@@ -375,34 +609,60 @@ fn move_enum_target_to_shadow(
                 #target_ident::#v_ident => #shadow_ident::#v_ident
             },
             syn::Fields::Unnamed(unnamed) => {
-                let bindings: Vec<syn::Ident> = (0..unnamed.unnamed.len())
-                    .map(|i| format_ident!("__f{i}", span = call_site))
-                    .collect();
+                if is_unnamed_variant_collapsed_to_unit(variant, v_omitted) {
+                    return quote! {
+                        #(#v_cfg)*
+                        #target_ident::#v_ident(_) => #shadow_ident::#v_ident
+                    };
+                }
+                let mut pat_elems = Vec::with_capacity(unnamed.unnamed.len());
+                let mut out_elems = Vec::new();
+                for (i, &is_omitted) in v_omitted.iter().enumerate() {
+                    if is_omitted {
+                        pat_elems.push(quote!(_));
+                    } else {
+                        let b = format_ident!("__f{i}", span = call_site);
+                        pat_elems.push(quote!(#b));
+                        out_elems.push(b);
+                    }
+                }
                 quote! {
                     #(#v_cfg)*
-                    #target_ident::#v_ident(#(#bindings),*) => #shadow_ident::#v_ident(#(#bindings),*)
+                    #target_ident::#v_ident(#(#pat_elems),*) => #shadow_ident::#v_ident(#(#out_elems),*)
                 }
             }
             syn::Fields::Named(named) => {
-                let field_pats = named.named.iter().map(|f| {
-                    let f_ident = f
-                        .ident
-                        .as_ref()
-                        .expect("named enum variant field must have an identifier");
-                    let f_cfg = extract_cfg_attrs(&f.attrs);
-                    quote! { #(#f_cfg)* #f_ident }
-                });
-                let field_inits = named.named.iter().map(|f| {
-                    let f_ident = f
-                        .ident
-                        .as_ref()
-                        .expect("named enum variant field must have an identifier");
-                    let f_cfg = extract_cfg_attrs(&f.attrs);
-                    quote! { #(#f_cfg)* #f_ident }
-                });
+                let any_omitted = v_omitted.iter().any(|&o| o);
+                let field_pats = named
+                    .named
+                    .iter()
+                    .zip(v_omitted)
+                    .filter(|&(_, &is_omitted)| !is_omitted)
+                    .map(|(f, _)| {
+                        let f_ident = f
+                            .ident
+                            .as_ref()
+                            .expect("named enum variant field must have an identifier");
+                        let f_cfg = extract_cfg_attrs(&f.attrs);
+                        quote! { #(#f_cfg)* #f_ident }
+                    });
+                let field_inits = named
+                    .named
+                    .iter()
+                    .zip(v_omitted)
+                    .filter(|&(_, &is_omitted)| !is_omitted)
+                    .map(|(f, _)| {
+                        let f_ident = f
+                            .ident
+                            .as_ref()
+                            .expect("named enum variant field must have an identifier");
+                        let f_cfg = extract_cfg_attrs(&f.attrs);
+                        quote! { #(#f_cfg)* #f_ident }
+                    });
+                let rest = if any_omitted { quote!(..) } else { TokenStream::new() };
                 quote! {
                     #(#v_cfg)*
-                    #target_ident::#v_ident { #(#field_pats,)* } => #shadow_ident::#v_ident { #(#field_inits,)* }
+                    #target_ident::#v_ident { #(#field_pats,)* #rest } => #shadow_ident::#v_ident { #(#field_inits,)* }
                 }
             }
         }
@@ -685,6 +945,39 @@ fn apply_field_borrowed_shims(
     Ok(())
 }
 
+/// Clones `field` for `__<T>ShadowWire`, replacing its attributes with `f_split.de_attrs`,
+/// attaching any field-level `#[backwards_compat]` `deserialize_with` / `schemars(with)` hooks,
+/// and respanning named field identifiers to `call_site_span`.
+fn build_owned_shadow_field(
+    field: &syn::Field,
+    f_split: &SplitSerdeAttrs,
+    spec: Option<&field::FieldCompatSpec>,
+    opts: ShadowWireOptions<'_>,
+    call_site_span: proc_macro2::Span,
+) -> syn::Field {
+    let mut shadow_field = field.clone();
+    shadow_field.attrs.clone_from(&f_split.de_attrs);
+    if let Some(spec) = spec {
+        if opts.deserialize {
+            let de_with = format!("{}::deserialize", spec.helper_ident);
+            shadow_field
+                .attrs
+                .push(syn::parse_quote!(#[serde(deserialize_with = #de_with)]));
+        }
+        #[cfg(feature = "schemars")]
+        if opts.derive_json_schema && !field_has_schemars_with(&shadow_field.attrs) {
+            let schema_ty_str = spec.schema_helper_ty_str();
+            shadow_field
+                .attrs
+                .push(syn::parse_quote!(#[schemars(with = #schema_ty_str)]));
+        }
+    }
+    if let Some(ref mut ident) = shadow_field.ident {
+        ident.set_span(call_site_span);
+    }
+    shadow_field
+}
+
 pub fn build_struct_shadow_wire(
     item_struct: &syn::ItemStruct,
     field_specs: &[field::FieldCompatSpec],
@@ -739,28 +1032,84 @@ pub fn build_struct_shadow_wire(
             TokenStream::new()
         };
 
+    let omitted_de = compute_struct_field_omissions(
+        &item_struct.fields,
+        &field_splits,
+        &container_info,
+        generics,
+        true,
+    );
+    let omitted_ser = compute_struct_field_omissions(
+        &item_struct.fields,
+        &field_splits,
+        &container_info,
+        generics,
+        false,
+    );
+
     let (owned_struct_def, from_impls) = if emit_owned {
         let mut shadow_fields = item_struct.fields.clone();
-        for (idx, (field, f_split)) in shadow_fields.iter_mut().zip(&field_splits).enumerate() {
-            field.attrs = f_split.de_attrs.clone();
-            if let Some(spec) = find_spec(idx) {
-                if opts.deserialize {
-                    let de_with = format!("{}::deserialize", spec.helper_ident);
-                    field
-                        .attrs
-                        .push(syn::parse_quote!(#[serde(deserialize_with = #de_with)]));
+        let mut owned_phantom_ident: Option<syn::Ident> = None;
+
+        match &mut shadow_fields {
+            syn::Fields::Named(named) => {
+                let mut kept = syn::punctuated::Punctuated::new();
+                let mut kept_types: Vec<(&syn::Type, bool)> = Vec::new();
+                for (idx, ((field, f_split), &is_omitted)) in item_struct
+                    .fields
+                    .iter()
+                    .zip(&field_splits)
+                    .zip(&omitted_de)
+                    .enumerate()
+                {
+                    if is_omitted {
+                        continue;
+                    }
+                    kept_types.push((&field.ty, has_cfg_attr(&field.attrs)));
+                    kept.push(build_owned_shadow_field(
+                        field,
+                        f_split,
+                        find_spec(idx),
+                        opts,
+                        call_site_span,
+                    ));
                 }
-                #[cfg(feature = "schemars")]
-                if opts.derive_json_schema && !field_has_schemars_with(&field.attrs) {
-                    let schema_ty_str = spec.schema_helper_ty_str();
-                    field
-                        .attrs
-                        .push(syn::parse_quote!(#[schemars(with = #schema_ty_str)]));
+                if omitted_de.iter().any(|&o| o)
+                    && let Some(phantom_ty) = orphaned_generic_phantom_ty(generics, &kept_types)
+                {
+                    let p_ident = unique_phantom_ident(named);
+                    let phantom_field: syn::Field = syn::parse_quote_spanned! { call_site_span =>
+                        #[serde(skip)]
+                        #p_ident: #phantom_ty
+                    };
+                    kept.push(phantom_field);
+                    owned_phantom_ident = Some(p_ident);
                 }
+                named.named = kept;
             }
-            if let Some(ref mut ident) = field.ident {
-                ident.set_span(call_site_span);
+            syn::Fields::Unnamed(unnamed) => {
+                let mut kept = syn::punctuated::Punctuated::new();
+                for (idx, ((field, f_split), &is_omitted)) in item_struct
+                    .fields
+                    .iter()
+                    .zip(&field_splits)
+                    .zip(&omitted_de)
+                    .enumerate()
+                {
+                    if is_omitted {
+                        continue;
+                    }
+                    kept.push(build_owned_shadow_field(
+                        field,
+                        f_split,
+                        find_spec(idx),
+                        opts,
+                        call_site_span,
+                    ));
+                }
+                unnamed.unnamed = kept;
             }
+            syn::Fields::Unit => {}
         }
 
         let (shadow_derive_attr, shadow_schemars_crate_attr) =
@@ -780,33 +1129,60 @@ pub fn build_struct_shadow_wire(
 
         let mut extra_impls = TokenStream::new();
         if opts.deserialize {
-            let from_shadow_to_target = match &shadow_fields {
+            let any_kept = omitted_de.iter().any(|&o| !o);
+            let param_ident = if any_kept {
+                format_ident!("val", span = call_site_span)
+            } else {
+                format_ident!("_val", span = call_site_span)
+            };
+
+            let from_shadow_to_target = match &item_struct.fields {
                 syn::Fields::Named(named) => {
-                    let entries = named.named.iter().map(|f| {
+                    let mut entries = Vec::with_capacity(named.named.len());
+                    for ((f, f_split), &is_omitted) in named.named.iter().zip(&field_splits).zip(&omitted_de)
+                    {
                         let f_ident = f
                             .ident
                             .as_ref()
                             .expect("named struct field must have an identifier");
+                        let mut clean_f_ident = f_ident.clone();
+                        clean_f_ident.set_span(call_site_span);
                         let cfg_attrs = extract_cfg_attrs(&f.attrs);
-                        quote! { #(#cfg_attrs)* #f_ident: val.#f_ident }
-                    });
+                        if is_omitted {
+                            let init = skipped_field_init_expr(f_split)?;
+                            entries.push(quote! { #(#cfg_attrs)* #clean_f_ident: #init });
+                        } else {
+                            entries
+                                .push(quote! { #(#cfg_attrs)* #clean_f_ident: #param_ident.#clean_f_ident });
+                        }
+                    }
                     quote! {
                         impl #impl_generics ::core::convert::From<#shadow_ident #ty_generics> for #target_ident #ty_generics #where_clause {
-                            fn from(val: #shadow_ident #ty_generics) -> Self {
+                            fn from(#param_ident: #shadow_ident #ty_generics) -> Self {
                                 Self { #(#entries,)* }
                             }
                         }
                     }
                 }
                 syn::Fields::Unnamed(unnamed) => {
-                    let entries = unnamed.unnamed.iter().enumerate().map(|(i, f)| {
-                        let idx = syn::Index::from(i);
+                    let mut entries = Vec::with_capacity(unnamed.unnamed.len());
+                    let mut shadow_idx: usize = 0;
+                    for ((f, f_split), &is_omitted) in
+                        unnamed.unnamed.iter().zip(&field_splits).zip(&omitted_de)
+                    {
                         let cfg_attrs = extract_cfg_attrs(&f.attrs);
-                        quote! { #(#cfg_attrs)* val.#idx }
-                    });
+                        if is_omitted {
+                            let init = skipped_field_init_expr(f_split)?;
+                            entries.push(quote! { #(#cfg_attrs)* #init });
+                        } else {
+                            let idx = syn::Index::from(shadow_idx);
+                            shadow_idx += 1;
+                            entries.push(quote! { #(#cfg_attrs)* #param_ident.#idx });
+                        }
+                    }
                     quote! {
                         impl #impl_generics ::core::convert::From<#shadow_ident #ty_generics> for #target_ident #ty_generics #where_clause {
-                            fn from(val: #shadow_ident #ty_generics) -> Self {
+                            fn from(#param_ident: #shadow_ident #ty_generics) -> Self {
                                 Self ( #(#entries,)* )
                             }
                         }
@@ -825,7 +1201,13 @@ pub fn build_struct_shadow_wire(
             extra_impls.extend(from_shadow_to_target);
 
             let val_ident = format_ident!("__val", span = call_site_span);
-            let move_to_shadow = move_struct_target_to_shadow(item_struct, &shadow_ident, &val_ident);
+            let move_to_shadow = move_struct_target_to_shadow(
+                item_struct,
+                &shadow_ident,
+                &val_ident,
+                &omitted_de,
+                owned_phantom_ident.as_ref(),
+            );
 
             if let Some(ref default_path_lit) = container_info.default_path {
                 let user_path: syn::ExprPath = default_path_lit.parse()?;
@@ -867,7 +1249,7 @@ pub fn build_struct_shadow_wire(
         (TokenStream::new(), TokenStream::new())
     };
 
-    let has_fields = !item_struct.fields.is_empty() && !matches!(item_struct.fields, syn::Fields::Unit);
+    let has_borrowed_fields = omitted_ser.iter().any(|&o| !o);
     let mut shim_defs: Vec<TokenStream> = Vec::new();
     let container_ser_attrs = &container_split.ser_attrs;
 
@@ -884,14 +1266,26 @@ pub fn build_struct_shadow_wire(
             &container_split.ser_bound_preds,
         )?;
         (def, construct, ty_in_helper, false)
-    } else if has_fields {
-        let (borrowed_generics, ty_in_helper) = build_borrowed_generics(generics, &borrowed_ident);
-        let (borrowed_impl_generics, _, borrowed_where_clause) = borrowed_generics.split_for_impl();
+    } else {
+        let (borrowed_generics_opt, ty_in_helper) = if has_borrowed_fields {
+            let (bg, ty) = build_borrowed_generics(generics, &borrowed_ident);
+            (Some(bg), ty)
+        } else {
+            (None, quote!(#borrowed_ident #ty_generics))
+        };
+        let (borrowed_impl_generics, borrowed_where_clause) = borrowed_generics_opt.as_ref().map_or_else(
+            || (quote!(#impl_generics), quote!(#where_clause)),
+            |bg| {
+                let (ig, _, wc) = bg.split_for_impl();
+                (quote!(#ig), quote!(#wc))
+            },
+        );
 
         match &item_struct.fields {
             syn::Fields::Named(named) => {
                 let mut borrowed_named = Vec::new();
                 let mut field_inits = Vec::new();
+                let mut kept_types: Vec<(&syn::Type, bool)> = Vec::new();
                 let can_embed_tag = opts.internal_tag.is_some()
                     && !container_info.is_transparent
                     && container_info.into_ty.is_none()
@@ -923,7 +1317,16 @@ pub fn build_struct_shadow_wire(
                         (TokenStream::new(), TokenStream::new())
                     };
 
-                for (i, (f, f_split)) in named.named.iter().zip(&field_splits).enumerate() {
+                for (i, ((f, f_split), &is_omitted)) in named
+                    .named
+                    .iter()
+                    .zip(&field_splits)
+                    .zip(&omitted_ser)
+                    .enumerate()
+                {
+                    if is_omitted {
+                        continue;
+                    }
                     let mut field_attrs = f_split.ser_attrs.clone();
                     let spec = find_spec(i);
                     if let Some(spec) = spec {
@@ -949,6 +1352,7 @@ pub fn build_struct_shadow_wire(
                     borrowed_field_ident.set_span(call_site_span);
                     let field_ty = &f.ty;
                     let f_cfg = extract_cfg_attrs(&f.attrs);
+                    kept_types.push((field_ty, has_cfg_attr(&f.attrs)));
                     borrowed_named.push(quote! {
                         #(#field_attrs)*
                         #borrowed_field_ident: &'__wire #field_ty
@@ -956,6 +1360,18 @@ pub fn build_struct_shadow_wire(
                     field_inits.push(quote! {
                         #(#f_cfg)*
                         #borrowed_field_ident: &self.#borrowed_field_ident
+                    });
+                }
+                if omitted_ser.iter().any(|&o| o)
+                    && let Some(phantom_ty) = orphaned_generic_phantom_ty(generics, &kept_types)
+                {
+                    let p_ident = unique_phantom_ident(named);
+                    borrowed_named.push(quote! {
+                        #[serde(skip)]
+                        #p_ident: #phantom_ty
+                    });
+                    field_inits.push(quote! {
+                        #p_ident: ::core::marker::PhantomData
                     });
                 }
                 let s_def = quote! {
@@ -980,7 +1396,16 @@ pub fn build_struct_shadow_wire(
             syn::Fields::Unnamed(unnamed) => {
                 let mut borrowed_unnamed = Vec::new();
                 let mut field_inits = Vec::new();
-                for (i, (f, f_split)) in unnamed.unnamed.iter().zip(&field_splits).enumerate() {
+                for (i, ((f, f_split), &is_omitted)) in unnamed
+                    .unnamed
+                    .iter()
+                    .zip(&field_splits)
+                    .zip(&omitted_ser)
+                    .enumerate()
+                {
+                    if is_omitted {
+                        continue;
+                    }
                     let mut field_attrs = f_split.ser_attrs.clone();
                     let spec = find_spec(i);
                     if let Some(spec) = spec {
@@ -1021,22 +1446,21 @@ pub fn build_struct_shadow_wire(
                 };
                 (s_def, c_borrowed, ty_in_helper, false)
             }
-            syn::Fields::Unit => unreachable!("checked !matches!(fields, Fields::Unit)"),
+            syn::Fields::Unit => {
+                let s_def = quote! {
+                    #[allow(non_camel_case_types, dead_code, missing_debug_implementations)]
+                    #[doc(hidden)]
+                    #[derive(::serde::Serialize)]
+                    #default_ser_rename_attr
+                    #(#container_ser_attrs)*
+                    struct #borrowed_ident #generics #where_clause;
+                };
+                let c_borrowed = quote! {
+                    #borrowed_ident
+                };
+                (s_def, c_borrowed, ty_in_helper, false)
+            }
         }
-    } else {
-        let s_def = quote! {
-            #[allow(non_camel_case_types, dead_code, missing_debug_implementations)]
-            #[doc(hidden)]
-            #[derive(::serde::Serialize)]
-            #default_ser_rename_attr
-            #(#container_ser_attrs)*
-            struct #borrowed_ident #generics #where_clause;
-        };
-        let c_borrowed = quote! {
-            #borrowed_ident
-        };
-        let ty_in_helper = quote!(#borrowed_ident #ty_generics);
-        (s_def, c_borrowed, ty_in_helper, false)
     };
 
     let shadow_tokens = quote! {
@@ -1110,35 +1534,73 @@ pub fn build_enum_shadow_wire(
             TokenStream::new()
         };
 
+    let omitted_de = compute_enum_field_omissions(
+        item_enum,
+        &variant_splits,
+        &variant_field_splits,
+        &container_info,
+        true,
+    );
+    let omitted_ser = compute_enum_field_omissions(
+        item_enum,
+        &variant_splits,
+        &variant_field_splits,
+        &container_info,
+        false,
+    );
+
     let owned_enum_def = if emit_owned {
         let mut owned_variants = item_enum.variants.clone();
-        for (v_idx, ((variant, v_split), f_splits)) in owned_variants
+        for (v_idx, (((variant, v_split), f_splits), v_omitted)) in owned_variants
             .iter_mut()
             .zip(&variant_splits)
             .zip(&variant_field_splits)
+            .zip(&omitted_de)
             .enumerate()
         {
-            variant.attrs = v_split.de_attrs.clone();
-            for (f_idx, (field, f_split)) in variant.fields.iter_mut().zip(f_splits).enumerate() {
-                field.attrs = f_split.de_attrs.clone();
-                if let Some(spec) = find_spec(v_idx, f_idx) {
-                    if opts.deserialize {
-                        let de_with = format!("{}::deserialize", spec.helper_ident);
-                        field
-                            .attrs
-                            .push(syn::parse_quote!(#[serde(deserialize_with = #de_with)]));
+            variant.attrs.clone_from(&v_split.de_attrs);
+            if is_unnamed_variant_collapsed_to_unit(variant, v_omitted) {
+                variant.fields = syn::Fields::Unit;
+                continue;
+            }
+            match &mut variant.fields {
+                syn::Fields::Named(named) => {
+                    let mut kept = syn::punctuated::Punctuated::new();
+                    for (f_idx, ((field, f_split), &is_omitted)) in
+                        named.named.iter().zip(f_splits).zip(v_omitted).enumerate()
+                    {
+                        if is_omitted {
+                            continue;
+                        }
+                        kept.push(build_owned_shadow_field(
+                            field,
+                            f_split,
+                            find_spec(v_idx, f_idx),
+                            opts,
+                            call_site_span,
+                        ));
                     }
-                    #[cfg(feature = "schemars")]
-                    if opts.derive_json_schema && !field_has_schemars_with(&field.attrs) {
-                        let schema_ty_str = spec.schema_helper_ty_str();
-                        field
-                            .attrs
-                            .push(syn::parse_quote!(#[schemars(with = #schema_ty_str)]));
+                    named.named = kept;
+                }
+                syn::Fields::Unnamed(unnamed) => {
+                    let mut kept = syn::punctuated::Punctuated::new();
+                    for (f_idx, ((field, f_split), &is_omitted)) in
+                        unnamed.unnamed.iter().zip(f_splits).zip(v_omitted).enumerate()
+                    {
+                        if is_omitted {
+                            continue;
+                        }
+                        kept.push(build_owned_shadow_field(
+                            field,
+                            f_split,
+                            find_spec(v_idx, f_idx),
+                            opts,
+                            call_site_span,
+                        ));
                     }
+                    unnamed.unnamed = kept;
                 }
-                if let Some(ref mut ident) = field.ident {
-                    ident.set_span(call_site_span);
-                }
+                syn::Fields::Unit => {}
             }
         }
 
@@ -1161,10 +1623,7 @@ pub fn build_enum_shadow_wire(
         TokenStream::new()
     };
 
-    let has_fields = item_enum
-        .variants
-        .iter()
-        .any(|v| !v.fields.is_empty() && !matches!(v.fields, syn::Fields::Unit));
+    let has_borrowed_fields = omitted_ser.iter().flatten().any(|&o| !o);
 
     let emit_borrowed_variants = opts.serialize && container_info.into_ty.is_none();
     let mut borrowed_variants = Vec::new();
@@ -1173,11 +1632,13 @@ pub fn build_enum_shadow_wire(
     let mut shim_defs: Vec<TokenStream> = Vec::new();
 
     if emit_borrowed_variants || opts.deserialize {
-        for (v_idx, ((variant, v_split), f_splits)) in item_enum
+        for (v_idx, ((((variant, v_split), f_splits), v_omitted_de), v_omitted_ser)) in item_enum
             .variants
             .iter()
             .zip(&variant_splits)
             .zip(&variant_field_splits)
+            .zip(&omitted_de)
+            .zip(&omitted_ser)
             .enumerate()
         {
             let v_ident = &variant.ident;
@@ -1224,67 +1685,117 @@ pub fn build_enum_shadow_wire(
                     }
                 }
                 syn::Fields::Unnamed(unnamed) => {
-                    let mut borrowed_fields = Vec::new();
-                    let mut bindings = Vec::new();
-                    for (i, (f, f_split)) in unnamed.unnamed.iter().zip(f_splits).enumerate() {
-                        if emit_borrowed_variants {
-                            let mut f_attrs = f_split.ser_attrs.clone();
-                            let spec = find_spec(v_idx, i);
-                            if let Some(spec) = spec {
-                                let ser_with = format!("{}::serialize_ref", spec.helper_ident);
-                                f_attrs.push(syn::parse_quote!(#[serde(serialize_with = #ser_with)]));
+                    if emit_borrowed_variants {
+                        if is_unnamed_variant_collapsed_to_unit(variant, v_omitted_ser) {
+                            borrowed_variants.push(quote! {
+                                #(#v_ser_attrs)*
+                                #v_ident
+                            });
+                            construct_borrowed_arms.push(quote! {
+                                #(#v_cfg_attrs)*
+                                Self::#v_ident(_) => #borrowed_ident::#v_ident
+                            });
+                        } else {
+                            let mut borrowed_fields = Vec::new();
+                            let mut ser_pat_elems = Vec::with_capacity(unnamed.unnamed.len());
+                            let mut ser_out_elems = Vec::new();
+                            for (i, ((f, f_split), &is_omitted)) in unnamed
+                                .unnamed
+                                .iter()
+                                .zip(f_splits)
+                                .zip(v_omitted_ser)
+                                .enumerate()
+                            {
+                                if is_omitted {
+                                    ser_pat_elems.push(quote!(_));
+                                    continue;
+                                }
+                                let mut f_attrs = f_split.ser_attrs.clone();
+                                let spec = find_spec(v_idx, i);
+                                if let Some(spec) = spec {
+                                    let ser_with = format!("{}::serialize_ref", spec.helper_ident);
+                                    f_attrs.push(syn::parse_quote!(#[serde(serialize_with = #ser_with)]));
+                                }
+                                let shim_suffix = format!("v{v_idx}_{i}");
+                                apply_field_borrowed_shims(
+                                    f_split,
+                                    f,
+                                    spec.is_some(),
+                                    &shim_suffix,
+                                    generics,
+                                    &[
+                                        &container_split.ser_bound_preds,
+                                        &v_split.ser_bound_preds,
+                                        &f_split.ser_bound_preds,
+                                    ],
+                                    &mut f_attrs,
+                                    &mut shim_defs,
+                                )?;
+                                let f_ty = &f.ty;
+                                borrowed_fields.push(quote! {
+                                    #(#f_attrs)*
+                                    &'__wire #f_ty
+                                });
+                                let b = format_ident!("__f{i}", span = call_site_span);
+                                ser_pat_elems.push(quote!(#b));
+                                ser_out_elems.push(b);
                             }
-                            let shim_suffix = format!("v{v_idx}_{i}");
-                            apply_field_borrowed_shims(
-                                f_split,
-                                f,
-                                spec.is_some(),
-                                &shim_suffix,
-                                generics,
-                                &[
-                                    &container_split.ser_bound_preds,
-                                    &v_split.ser_bound_preds,
-                                    &f_split.ser_bound_preds,
-                                ],
-                                &mut f_attrs,
-                                &mut shim_defs,
-                            )?;
-                            let f_ty = &f.ty;
-                            borrowed_fields.push(quote! {
-                                #(#f_attrs)*
-                                &'__wire #f_ty
+                            borrowed_variants.push(quote! {
+                                #(#v_ser_attrs)*
+                                #v_ident(#(#borrowed_fields,)*)
+                            });
+                            construct_borrowed_arms.push(quote! {
+                                #(#v_cfg_attrs)*
+                                Self::#v_ident(#(#ser_pat_elems),*) => #borrowed_ident::#v_ident(#(#ser_out_elems),*)
                             });
                         }
-                        bindings.push(format_ident!("__f{i}", span = call_site_span));
-                    }
-                    if emit_borrowed_variants {
-                        borrowed_variants.push(quote! {
-                            #(#v_ser_attrs)*
-                            #v_ident(#(#borrowed_fields,)*)
-                        });
-                        construct_borrowed_arms.push(quote! {
-                            #(#v_cfg_attrs)*
-                            Self::#v_ident(#(#bindings),*) => #borrowed_ident::#v_ident(#(#bindings),*)
-                        });
                     }
                     if opts.deserialize {
-                        from_shadow_arms.push(quote! {
-                            #(#v_cfg_attrs)*
-                            #shadow_ident::#v_ident(#(#bindings),*) => Self::#v_ident(#(#bindings),*)
-                        });
+                        if is_unnamed_variant_collapsed_to_unit(variant, v_omitted_de) {
+                            let sole_split = f_splits
+                                .first()
+                                .expect("collapsed single-field tuple variant must have a field split");
+                            let init = skipped_field_init_expr(sole_split)?;
+                            from_shadow_arms.push(quote! {
+                                #(#v_cfg_attrs)*
+                                #shadow_ident::#v_ident => Self::#v_ident(#init)
+                            });
+                        } else {
+                            let mut de_pat_elems = Vec::new();
+                            let mut de_out_elems = Vec::with_capacity(unnamed.unnamed.len());
+                            for (i, (f_split, &is_omitted)) in f_splits.iter().zip(v_omitted_de).enumerate() {
+                                if is_omitted {
+                                    de_out_elems.push(skipped_field_init_expr(f_split)?);
+                                } else {
+                                    let b = format_ident!("__f{i}", span = call_site_span);
+                                    de_pat_elems.push(b.clone());
+                                    de_out_elems.push(quote!(#b));
+                                }
+                            }
+                            from_shadow_arms.push(quote! {
+                                #(#v_cfg_attrs)*
+                                #shadow_ident::#v_ident(#(#de_pat_elems),*) => Self::#v_ident(#(#de_out_elems),*)
+                            });
+                        }
                     }
                 }
                 syn::Fields::Named(named) => {
-                    let mut borrowed_fields = Vec::new();
-                    let mut field_idents = Vec::new();
-                    for (i, (f, f_split)) in named.named.iter().zip(f_splits).enumerate() {
-                        let f_ident = f
-                            .ident
-                            .as_ref()
-                            .expect("named enum variant field must have an identifier");
-                        let mut borrowed_f_ident = f_ident.clone();
-                        borrowed_f_ident.set_span(call_site_span);
-                        if emit_borrowed_variants {
+                    if emit_borrowed_variants {
+                        let any_omitted = v_omitted_ser.iter().any(|&o| o);
+                        let mut borrowed_fields = Vec::new();
+                        let mut ser_field_entries = Vec::new();
+                        for (i, ((f, f_split), &is_omitted)) in
+                            named.named.iter().zip(f_splits).zip(v_omitted_ser).enumerate()
+                        {
+                            if is_omitted {
+                                continue;
+                            }
+                            let f_ident = f
+                                .ident
+                                .as_ref()
+                                .expect("named enum variant field must have an identifier");
+                            let mut borrowed_f_ident = f_ident.clone();
+                            borrowed_f_ident.set_span(call_site_span);
                             let mut f_attrs = f_split.ser_attrs.clone();
                             let spec = find_spec(v_idx, i);
                             if let Some(spec) = spec {
@@ -1307,27 +1818,50 @@ pub fn build_enum_shadow_wire(
                                 &mut shim_defs,
                             )?;
                             let f_ty = &f.ty;
+                            let f_cfg = extract_cfg_attrs(&f.attrs);
                             borrowed_fields.push(quote! {
                                 #(#f_attrs)*
                                 #borrowed_f_ident: &'__wire #f_ty
                             });
+                            ser_field_entries.push(quote! { #(#f_cfg)* #borrowed_f_ident });
                         }
-                        field_idents.push(borrowed_f_ident);
-                    }
-                    if emit_borrowed_variants {
+                        let rest = if any_omitted {
+                            quote!(..)
+                        } else {
+                            TokenStream::new()
+                        };
                         borrowed_variants.push(quote! {
                             #(#v_ser_attrs)*
                             #v_ident { #(#borrowed_fields,)* }
                         });
                         construct_borrowed_arms.push(quote! {
                             #(#v_cfg_attrs)*
-                            Self::#v_ident { #(#field_idents),* } => #borrowed_ident::#v_ident { #(#field_idents),* }
+                            Self::#v_ident { #(#ser_field_entries,)* #rest } => #borrowed_ident::#v_ident { #(#ser_field_entries,)* }
                         });
                     }
                     if opts.deserialize {
+                        let mut de_pat_entries = Vec::new();
+                        let mut de_out_entries = Vec::with_capacity(named.named.len());
+                        for ((f, f_split), &is_omitted) in named.named.iter().zip(f_splits).zip(v_omitted_de)
+                        {
+                            let f_ident = f
+                                .ident
+                                .as_ref()
+                                .expect("named enum variant field must have an identifier");
+                            let mut clean_f_ident = f_ident.clone();
+                            clean_f_ident.set_span(call_site_span);
+                            let f_cfg = extract_cfg_attrs(&f.attrs);
+                            if is_omitted {
+                                let init = skipped_field_init_expr(f_split)?;
+                                de_out_entries.push(quote! { #(#f_cfg)* #clean_f_ident: #init });
+                            } else {
+                                de_pat_entries.push(quote! { #(#f_cfg)* #clean_f_ident });
+                                de_out_entries.push(quote! { #(#f_cfg)* #clean_f_ident });
+                            }
+                        }
                         from_shadow_arms.push(quote! {
                             #(#v_cfg_attrs)*
-                            #shadow_ident::#v_ident { #(#field_idents),* } => Self::#v_ident { #(#field_idents),* }
+                            #shadow_ident::#v_ident { #(#de_pat_entries,)* } => Self::#v_ident { #(#de_out_entries,)* }
                         });
                     }
                 }
@@ -1348,7 +1882,7 @@ pub fn build_enum_shadow_wire(
         )?;
         (def, ty_in_helper, construct)
     } else {
-        let (def, ty_in_helper) = if has_fields {
+        let (def, ty_in_helper) = if has_borrowed_fields {
             let (borrowed_generics, ty_in_helper) = build_borrowed_generics(generics, &borrowed_ident);
             let (borrowed_impl_generics, _, borrowed_where_clause) = borrowed_generics.split_for_impl();
             let def = quote! {
@@ -1397,7 +1931,8 @@ pub fn build_enum_shadow_wire(
         });
 
         let val_ident = format_ident!("__val", span = call_site_span);
-        let move_to_shadow = move_enum_target_to_shadow(item_enum, target_ident, &shadow_ident, &val_ident);
+        let move_to_shadow =
+            move_enum_target_to_shadow(item_enum, target_ident, &shadow_ident, &val_ident, &omitted_de);
         from_impls.extend(emit_container_from_try_from_impls(
             &container_info,
             generics,

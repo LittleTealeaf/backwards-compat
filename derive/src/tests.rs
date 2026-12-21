@@ -1675,3 +1675,227 @@ fn test_serde_attr_compile_errors() {
         "colliding enum #[serde(tag)] should mention collision: {enum_tag_collision}"
     );
 }
+
+#[test]
+fn test_struct_shadow_wire_omits_fully_skipped_fields() {
+    let opts = ShadowWireOptions {
+        serialize: true,
+        deserialize: true,
+        derive_json_schema: false,
+        internal_tag: Some(shadow::InternalTagSpec {
+            tag_field: "version",
+            is_string_tag: false,
+        }),
+    };
+
+    // 1. Named struct with #[serde(skip)], #[serde(skip, default = "...")], and directional skips
+    let item: syn::ItemStruct = syn::parse_quote! {
+        struct WithSkips {
+            kept: u32,
+            #[serde(skip)]
+            dropped_plain: NonSerdeCache,
+            #[serde(skip, default = "init_token")]
+            dropped_custom: CustomToken,
+            #[serde(skip_serializing, skip_deserializing)]
+            dropped_both: BothSkipped,
+            #[serde(skip_serializing)]
+            ser_only_skip: u8,
+            #[serde(skip_deserializing)]
+            de_only_skip: u8,
+        }
+    };
+    let built = build_struct_shadow_wire(&item, &[], opts).unwrap();
+    let shadow_str = built.shadow_tokens.to_string();
+    let construct_str = built.construct_borrowed.to_string();
+
+    // Fully skipped fields must not appear in either shadow struct definition or borrowed init.
+    assert!(
+        !shadow_str.contains("NonSerdeCache"),
+        "dropped_plain type leaked: {shadow_str}"
+    );
+    assert!(
+        !shadow_str.contains("CustomToken"),
+        "dropped_custom type leaked: {shadow_str}"
+    );
+    assert!(
+        !shadow_str.contains("BothSkipped"),
+        "dropped_both type leaked: {shadow_str}"
+    );
+    assert!(
+        !construct_str.contains("dropped_plain"),
+        "dropped_plain in construct_borrowed: {construct_str}"
+    );
+    assert!(
+        !construct_str.contains("dropped_custom"),
+        "dropped_custom in construct_borrowed: {construct_str}"
+    );
+    assert!(
+        !construct_str.contains("dropped_both"),
+        "dropped_both in construct_borrowed: {construct_str}"
+    );
+
+    // Directional skips remain in both shadow types.
+    assert!(shadow_str.contains("ser_only_skip"));
+    assert!(shadow_str.contains("de_only_skip"));
+
+    // From<__ShadowWire> initializes omitted fields directly.
+    assert!(shadow_str.contains("dropped_plain : :: core :: default :: Default :: default ()"));
+    assert!(shadow_str.contains("dropped_custom : (init_token) ()"));
+    assert!(shadow_str.contains("dropped_both : :: core :: default :: Default :: default ()"));
+    syn::parse2::<syn::File>(built.shadow_tokens).unwrap();
+    syn::parse2::<syn::Expr>(built.construct_borrowed).unwrap();
+
+    // 2. Named struct where ALL fields are #[serde(skip)] drops '__wire from __BorrowedWire
+    let all_skipped: syn::ItemStruct = syn::parse_quote! {
+        struct AllSkipped {
+            #[serde(skip)]
+            cache: NonSerdeCache,
+        }
+    };
+    let built_all = build_struct_shadow_wire(&all_skipped, &[], opts).unwrap();
+    let all_str = built_all.shadow_tokens.to_string();
+    assert!(!all_str.contains("NonSerdeCache"), "cache leaked: {all_str}");
+    assert!(
+        !all_str.contains("'__wire"),
+        "unused '__wire lifetime emitted: {all_str}"
+    );
+    assert!(
+        !built_all.borrowed_ty_in_helper.to_string().contains("'__a"),
+        "unused '__a lifetime in helper type"
+    );
+    assert!(all_str.contains("fn from (_val : __AllSkippedShadowWire)"));
+    syn::parse2::<syn::File>(built_all.shadow_tokens).unwrap();
+    syn::parse2::<syn::Expr>(built_all.construct_borrowed).unwrap();
+
+    // 3. Named struct with orphaned generic replaces skipped field with synthetic PhantomData
+    let generic_skipped: syn::ItemStruct = syn::parse_quote! {
+        struct GenericSkipped<T> {
+            id: u32,
+            #[serde(skip)]
+            cache: CustomCache<T>,
+        }
+    };
+    let built_gen = build_struct_shadow_wire(&generic_skipped, &[], opts).unwrap();
+    let gen_str = built_gen.shadow_tokens.to_string();
+    assert!(!gen_str.contains("CustomCache"), "CustomCache leaked: {gen_str}");
+    assert!(gen_str.contains("__bc_phantom : :: core :: marker :: PhantomData < fn () -> (* const T ,) >"));
+    syn::parse2::<syn::File>(built_gen.shadow_tokens).unwrap();
+    syn::parse2::<syn::Expr>(built_gen.construct_borrowed).unwrap();
+
+    // 4. Container #[serde(default)] keeps skipped field without field-default on __ShadowWire,
+    //    but still omits it from __BorrowedWire.
+    let container_default: syn::ItemStruct = syn::parse_quote! {
+        #[serde(default)]
+        struct WithContainerDefault {
+            id: u32,
+            #[serde(skip)]
+            from_container_default: NonSerdeCache,
+        }
+    };
+    let built_def = build_struct_shadow_wire(&container_default, &[], opts).unwrap();
+    let def_str = built_def.shadow_tokens.to_string();
+    let def_construct = built_def.construct_borrowed.to_string();
+    assert!(def_str.contains("from_container_default : NonSerdeCache"));
+    assert!(!def_construct.contains("from_container_default"));
+    syn::parse2::<syn::File>(built_def.shadow_tokens).unwrap();
+    syn::parse2::<syn::Expr>(built_def.construct_borrowed).unwrap();
+
+    // 5. Tuple structs: 3-field tuple omits skipped field; 2-field tuple keeps it to preserve Style::Tuple.
+    let tuple3: syn::ItemStruct = syn::parse_quote! {
+        struct Tuple3(u32, #[serde(skip)] NonSerdeCache, u64);
+    };
+    let built_t3 = build_struct_shadow_wire(&tuple3, &[], opts).unwrap();
+    let t3_str = built_t3.shadow_tokens.to_string();
+    assert!(
+        !t3_str.contains("NonSerdeCache"),
+        "Tuple3 should omit skipped field: {t3_str}"
+    );
+    assert!(t3_str.contains("Self (val . 0 , :: core :: default :: Default :: default () , val . 1 ,)"));
+    syn::parse2::<syn::File>(built_t3.shadow_tokens).unwrap();
+    syn::parse2::<syn::Expr>(built_t3.construct_borrowed).unwrap();
+
+    let tuple2: syn::ItemStruct = syn::parse_quote! {
+        struct Tuple2(u32, #[serde(skip)] NonSerdeCache);
+    };
+    let built_t2 = build_struct_shadow_wire(&tuple2, &[], opts).unwrap();
+    let t2_str = built_t2.shadow_tokens.to_string();
+    assert!(
+        t2_str.contains("NonSerdeCache"),
+        "Tuple2 must preserve Style::Tuple rather than collapsing to Newtype: {t2_str}"
+    );
+    syn::parse2::<syn::File>(built_t2.shadow_tokens).unwrap();
+}
+
+#[test]
+fn test_enum_shadow_wire_omits_fully_skipped_fields() {
+    let opts = ShadowWireOptions {
+        serialize: true,
+        deserialize: true,
+        derive_json_schema: false,
+        internal_tag: None,
+    };
+
+    let item: syn::ItemEnum = syn::parse_quote! {
+        enum WithSkippedFields {
+            Named {
+                id: u32,
+                #[serde(skip)]
+                cache: NonSerdeCache,
+            },
+            Tuple3(u32, #[serde(skip)] NonSerdeCache, u64),
+            Tuple2(u32, #[serde(skip)] KeepForTupleStyle),
+            SingleSkipped(#[serde(skip, default = "init_single")] SingleCache),
+        }
+    };
+    let built = build_enum_shadow_wire(&item, &[], opts).unwrap();
+    let shadow_str = built.shadow_tokens.to_string();
+    let construct_str = built.construct_borrowed.to_string();
+
+    assert!(
+        !shadow_str.contains("NonSerdeCache"),
+        "NonSerdeCache leaked: {shadow_str}"
+    );
+    assert!(
+        !shadow_str.contains("SingleCache"),
+        "SingleCache leaked: {shadow_str}"
+    );
+    assert!(
+        shadow_str.contains("KeepForTupleStyle"),
+        "Tuple2 must preserve Style::Tuple: {shadow_str}"
+    );
+    assert!(
+        construct_str
+            .contains("Self :: Named { id , .. } => __WithSkippedFieldsBorrowedWire :: Named { id , }"),
+        "Named variant should destructure with ..: {construct_str}"
+    );
+    assert!(
+        construct_str
+            .contains("Self :: SingleSkipped (_) => __WithSkippedFieldsBorrowedWire :: SingleSkipped"),
+        "SingleSkipped should collapse to unit variant: {construct_str}"
+    );
+    assert!(
+        shadow_str.contains(
+            "__WithSkippedFieldsShadowWire :: SingleSkipped => Self :: SingleSkipped ((init_single) ())"
+        ),
+        "SingleSkipped From arm should initialize with default_path: {shadow_str}"
+    );
+    syn::parse2::<syn::File>(built.shadow_tokens).unwrap();
+    syn::parse2::<syn::Expr>(built.construct_borrowed).unwrap();
+
+    // Enum where all variant fields are #[serde(skip)] drops '__wire from __BorrowedWire.
+    let all_skipped_enum: syn::ItemEnum = syn::parse_quote! {
+        enum AllSkippedEnum {
+            A { #[serde(skip)] cache: NonSerdeCache },
+            B(#[serde(skip)] NonSerdeCache),
+        }
+    };
+    let built_all = build_enum_shadow_wire(&all_skipped_enum, &[], opts).unwrap();
+    let all_str = built_all.shadow_tokens.to_string();
+    assert!(
+        !all_str.contains("NonSerdeCache"),
+        "NonSerdeCache leaked: {all_str}"
+    );
+    assert!(!all_str.contains("'__wire"), "unused '__wire emitted: {all_str}");
+    syn::parse2::<syn::File>(built_all.shadow_tokens).unwrap();
+    syn::parse2::<syn::Expr>(built_all.construct_borrowed).unwrap();
+}
