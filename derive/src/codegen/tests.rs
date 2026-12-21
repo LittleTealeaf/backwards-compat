@@ -1882,6 +1882,9 @@ fn test_separate_row_duplicate_type_inheritance_emits_no_deprecation_warning() {
     assert!(combined_rendered.contains(
         "# [deprecated (note = \"deprecated: use `#[migrate(with = fn_path)]` instead of `#[with(...)]`\")]"
     ));
+    assert!(combined_rendered.contains(
+        "# [deprecated (note = \"combine identical items in the same list (e.g. `1 | 2: Type`)\")]"
+    ));
     assert_eq!(
         combined_rendered
             .matches("const fn __bc_deprecated_legacy_attr_0 ()")
@@ -1894,10 +1897,16 @@ fn test_separate_row_duplicate_type_inheritance_emits_no_deprecation_warning() {
             .count(),
         1
     );
-    assert!(!combined_rendered.contains("__bc_deprecated_legacy_attr_2"));
+    assert_eq!(
+        combined_rendered
+            .matches("const fn __bc_deprecated_legacy_attr_2 ()")
+            .count(),
+        1
+    );
+    assert!(!combined_rendered.contains("__bc_deprecated_legacy_attr_3"));
     assert!(
         combined_rendered
-            .contains("# [allow (deprecated)] const _ : () = __bc_deprecated_legacy_attr_1 () ;")
+            .contains("# [allow (deprecated)] const _ : () = __bc_deprecated_legacy_attr_2 () ;")
     );
     syn::parse2::<syn::File>(combined_gen).unwrap();
 }

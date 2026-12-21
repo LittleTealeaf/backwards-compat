@@ -2,7 +2,9 @@ use quote::ToTokens as _;
 use std::collections::{HashMap, HashSet};
 use syn::{Error, Result, Type};
 
-use crate::parse::{BackwardsCompatInput, ExplicitNext, SerializeConvertMode, VersionEntry, VersionTag};
+use crate::parse::{
+    BackwardsCompatInput, ExplicitNext, LegacyAttrWarning, SerializeConvertMode, VersionEntry, VersionTag,
+};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code, reason = "debug and DAG introspection fields")]
@@ -76,12 +78,44 @@ pub struct DagPlan {
     pub serialize_wire_ty: Type,
     pub serialize_target_is_wire: bool,
     pub serialize_mode: SerializeConvertMode,
+    pub warnings: Vec<LegacyAttrWarning>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum NextTarget {
     TerminalTarget,
     VersionIndex(usize),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum SerializeModeKey {
+    Into,
+    TryInto,
+    With(String),
+    TryWith(String),
+}
+
+impl SerializeModeKey {
+    fn from_mode(mode: &SerializeConvertMode) -> Self {
+        match mode {
+            SerializeConvertMode::Into => Self::Into,
+            SerializeConvertMode::TryInto => Self::TryInto,
+            SerializeConvertMode::With(p) => Self::With(p.to_token_stream().to_string()),
+            SerializeConvertMode::TryWith(p) => Self::TryWith(p.to_token_stream().to_string()),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct IdenticalRowKey<'a> {
+    ty: &'a Type,
+    next_target: NextTarget,
+    with_fn: Option<String>,
+    cfgs: Vec<String>,
+    serialize: Option<SerializeModeKey>,
+    serializable: Option<SerializeModeKey>,
+    /// Bitmask of `(fallible, is_current, de_cold, ser_cold, de_hot, ser_hot)`.
+    flags: u8,
 }
 
 /// Resolves an explicit `=> <Type>` transition target to either `TerminalTarget` or a concrete
@@ -189,6 +223,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
             serialize_wire_ty: input.target_ty.clone(),
             serialize_target_is_wire: true,
             serialize_mode: SerializeConvertMode::Into,
+            warnings: Vec::new(),
         });
     }
 
@@ -367,6 +402,46 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         }
     }
 
+    // Warn when two separate rows have zero differences (same wire type, resolved transition,
+    // converter, cfgs, temperature, and serialization/current attributes) and can be combined
+    // into a single `|`-delimited row.
+    let mut warnings: Vec<LegacyAttrWarning> = Vec::new();
+    let mut seen_rows: HashSet<IdenticalRowKey<'_>> = HashSet::with_capacity(n);
+    for (i, v) in input.versions.iter().enumerate() {
+        if i > 0 && v.is_alias {
+            continue;
+        }
+        let Some(&next_target) = next_targets.get(i) else {
+            continue;
+        };
+        let src_idx = transition_sources.get(i).copied().unwrap_or(i);
+        let src_entry = input.versions.get(src_idx).unwrap_or(v);
+        let flags = u8::from(src_entry.fallible)
+            | (u8::from(v.is_current) << 1)
+            | (u8::from(v.de_cold) << 2)
+            | (u8::from(v.ser_cold) << 3)
+            | (u8::from(v.de_hot) << 4)
+            | (u8::from(v.ser_hot) << 5);
+        let key = IdenticalRowKey {
+            ty: &v.ty,
+            next_target,
+            with_fn: src_entry
+                .with_fn
+                .as_ref()
+                .map(|p| p.to_token_stream().to_string()),
+            cfgs: v.cfgs.iter().map(|c| c.tokens.to_string()).collect(),
+            serialize: v.serialize.as_ref().map(SerializeModeKey::from_mode),
+            serializable: v.serializable.as_ref().map(SerializeModeKey::from_mode),
+            flags,
+        };
+        if !seen_rows.insert(key) {
+            warnings.push(LegacyAttrWarning {
+                span: v.tag_span,
+                note: "combine identical items in the same list (e.g. `1 | 2: Type`)",
+            });
+        }
+    }
+
     // Cycle detection via O(N) 3-color traversal (0 = unvisited, 1 = visiting, 2 = acyclic).
     let mut visit_state = vec![0u8; n];
     let mut path_nodes = Vec::new();
@@ -530,6 +605,7 @@ pub fn resolve_dag(input: &BackwardsCompatInput) -> Result<DagPlan> {
         serialize_wire_ty,
         serialize_target_is_wire,
         serialize_mode: input.serialize_mode.clone(),
+        warnings,
     })
 }
 

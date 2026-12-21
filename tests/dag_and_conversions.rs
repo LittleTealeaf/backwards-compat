@@ -291,6 +291,7 @@ impl From<DupV1> for DupV2 {
         3: DupV2,
     )
 )]
+#[allow(deprecated, reason = "tests identical separate rows")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequentialDupTarget {
     pub x: i32,
@@ -332,6 +333,7 @@ impl From<AltB> for AltA {
         3: AltA,
     )
 )]
+#[allow(deprecated, reason = "tests identical separate rows")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlternatingDupTarget {
     pub x: i32,
@@ -733,6 +735,7 @@ pub struct InheritV2 {
         3: Self,
     )
 )]
+#[allow(deprecated, reason = "tests identical separate rows")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardInheritTarget {
     pub summary: String,
@@ -763,6 +766,7 @@ impl From<InheritV2> for ForwardInheritTarget {
         3: Self,
     )
 )]
+#[allow(deprecated, reason = "tests identical separate rows")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReverseInheritTarget {
     pub summary: String,
@@ -883,6 +887,7 @@ impl From<SharedV1> for SharedV2 {
         4: Self,
     )
 )]
+#[allow(deprecated, reason = "tests identical separate rows")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiRowTypeTarget {
     pub val: i32,
@@ -1771,4 +1776,98 @@ fn test_untagged_and_serialize_separate_rows_to_self() {
 
     let json = serde_json::to_string(&UntaggedAndSerializeSharedType { raw: 7 }).unwrap();
     assert_eq!(json, r#"{"version":2,"raw":7}"#);
+}
+
+#[backwards_compat(
+    versions(
+        #[serialize]
+        1 | 2 | 3: SharedRowWireA => Self,
+        #[current]
+        4: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiTagSerializePipeTarget {
+    pub raw: i32,
+}
+
+impl From<SharedRowWireA> for MultiTagSerializePipeTarget {
+    fn from(a: SharedRowWireA) -> Self {
+        Self { raw: a.raw }
+    }
+}
+
+impl From<&MultiTagSerializePipeTarget> for SharedRowWireA {
+    fn from(t: &MultiTagSerializePipeTarget) -> Self {
+        Self { raw: t.raw }
+    }
+}
+
+#[backwards_compat(
+    external,
+    versions(
+        #[serializable]
+        1 | 2 | 3: SharedRowWireA => Self,
+        #[current]
+        4: Self,
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiTagExternalSerializableTarget {
+    pub raw: i32,
+}
+
+impl From<SharedRowWireA> for MultiTagExternalSerializableTarget {
+    fn from(a: SharedRowWireA) -> Self {
+        Self { raw: a.raw }
+    }
+}
+
+impl From<&MultiTagExternalSerializableTarget> for SharedRowWireA {
+    fn from(t: &MultiTagExternalSerializableTarget) -> Self {
+        Self { raw: t.raw }
+    }
+}
+
+#[test]
+fn test_multi_tag_pipe_serialize_and_serializable() {
+    use backwards_compat::{BackwardsCompat, BackwardsCompatSerialize};
+
+    assert_eq!(MultiTagSerializePipeTarget::CURRENT_VERSION, 4);
+    assert_eq!(MultiTagSerializePipeTarget::SERIALIZE_VERSION, 1);
+    assert_eq!(MultiTagSerializePipeTarget::SERIALIZABLE_VERSIONS, &[1, 2, 3, 4]);
+
+    let val = MultiTagSerializePipeTarget { raw: 42 };
+    // Default Serialize uses the first tag on the #[serialize] row (`1`).
+    assert_eq!(serde_json::to_string(&val).unwrap(), r#"{"version":1,"raw":42}"#);
+    // All tags on the #[serialize] row are runtime-serializable via `as_version`.
+    assert_eq!(
+        serde_json::to_string(&val.as_version(1)).unwrap(),
+        r#"{"version":1,"raw":42}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&val.as_version(2)).unwrap(),
+        r#"{"version":2,"raw":42}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&val.as_version(3)).unwrap(),
+        r#"{"version":3,"raw":42}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&val.as_version(4)).unwrap(),
+        r#"{"version":4,"raw":42}"#
+    );
+
+    // External tagging with #[serializable] on `1 | 2 | 3` serializes all three tags cleanly.
+    assert_eq!(
+        MultiTagExternalSerializableTarget::SERIALIZABLE_VERSIONS,
+        &[1, 2, 3, 4]
+    );
+    let ext_val = MultiTagExternalSerializableTarget { raw: 9 };
+    for ver in [1u64, 2, 3, 4] {
+        let json = serde_json::to_string(&ext_val.as_version(ver)).unwrap();
+        assert_eq!(json, format!(r#"{{"{ver}":{{"raw":9}}}}"#));
+        let round_trip: MultiTagExternalSerializableTarget = serde_json::from_str(&json).unwrap();
+        assert_eq!(round_trip, ext_val);
+    }
 }

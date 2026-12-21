@@ -1585,6 +1585,27 @@ fn test_dag_separate_row_duplicate_type_inheritance_first_class() {
         vec![("SerializedGameConfig".into(), "GameConfig".into())]
     );
     assert!(unversioned_serialize_plan.paths[2].steps.is_empty());
+    assert!(plan.warnings.is_empty());
+    assert!(inherited_cfg_plan.warnings.is_empty());
+    assert!(unversioned_serialize_plan.warnings.is_empty());
+
+    // Identical separate rows with zero differences emit a warning to combine them.
+    let identical_plan = resolve_tokens(
+        quote::quote! {
+            versions(
+                _: TestA,
+                1: TestA,
+                2: TestA,
+                3: Self,
+            )
+        },
+        parse_quote!(Target),
+    )
+    .unwrap();
+    assert_eq!(identical_plan.warnings.len(), 2);
+    for w in &identical_plan.warnings {
+        assert!(w.note.contains("combine identical items in the same list"));
+    }
 }
 
 #[test]

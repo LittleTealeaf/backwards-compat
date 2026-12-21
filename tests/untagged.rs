@@ -34,6 +34,7 @@ impl From<LegacyV0> for SingleUntaggedModel {
         1: Self,
     )
 )]
+#[allow(deprecated, reason = "tests identical separate rows")]
 #[derive(Debug, PartialEq, Eq)]
 pub struct UntaggedSelfModel {
     pub title: String,
