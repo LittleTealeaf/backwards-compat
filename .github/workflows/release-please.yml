@@ -30,7 +30,7 @@ jobs:
     steps:
       - name: Run Release Please
         id: release
-        uses: LittleTealeaf/github-actions/release-please@90865f655d35cc783d45a4283d09d915b929f976 # v1.6.1
+        uses: LittleTealeaf/github-actions/release-please@4fcabd2495b1a5a1feb715ae83e73faec6d96bb6 # v1.7.0
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           sync-cargo-lock: 'true'
